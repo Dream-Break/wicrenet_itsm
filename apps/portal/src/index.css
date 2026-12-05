@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --brand-primary: #111827;
+  --brand-primary-hover: #000000;
+  --brand-accent: #2563eb;
+  --surface-bg: #fafafa;
+  --card-radius: 14px;
+}
+
+body {
+  background-color: #fafafa;
+  color: #09090b;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.card-surface {
+  background: #ffffff;
+  border: 1px solid #e4e4e7;
+  border-radius: var(--card-radius);
+}
+
+.btn-brand {
+  background-color: var(--brand-primary);
+  color: #ffffff;
+  transition: background-color 0.16s ease, transform 0.14s ease, opacity 0.15s ease;
+}
+.btn-brand:hover:not(:disabled) {
+  background-color: var(--brand-primary-hover);
+}
+.btn-brand:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.btn-brand:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Smooth page enter & drawer micro-animations */
+@keyframes portalFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: portalFadeSlide 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Whisper-thin custom scrollbar (replaces chunky OS grey scrollbars!) */
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+.thin-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.45);
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.65);
+}
+
+/* Stripe Support / Vercel whisper-quiet top radial wash */
+.stripe-hero-wash {
+  background:
+    radial-gradient(55% 65% at 50% 0%, rgba(37, 99, 235, 0.06) 0%, transparent 70%),
+    radial-gradient(35% 45% at 80% 10%, rgba(99, 102, 241, 0.05) 0%, transparent 70%),
+    linear-gradient(180deg, #ffffff 0%, #fafafa 100%);
+}
+
+/* Obsidian architectural Bento Spotlight card */
+.bento-spotlight {
+  background-color: #0b0f19;
+  background-image:
+    radial-gradient(65% 95% at 95% 10%, rgba(59, 130, 246, 0.26) 0%, transparent 62%),
+    radial-gradient(45% 60% at 15% 100%, rgba(99, 102, 241, 0.16) 0%, transparent 60%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px, 24px 24px;
+}
+
+.dot-grid-bg {
+  background-image: radial-gradient(#d4d4d8 1px, transparent 1px);
+  background-size: 18px 18px;
+}

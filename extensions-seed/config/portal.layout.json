@@ -1,0 +1,50 @@
+{
+  "heroTitle": "有什么 IT 需求，我们随时支持",
+  "heroSubtitle": "搜索服务目录、提交故障报修，或实时追踪你的工单与审批进度",
+  "searchPlaceholder": "搜索服务项，例如：VPN 权限、新员工入职、电脑报修、软件安装...",
+  "showAnnouncements": true,
+  "announcements": [
+    {
+      "id": "ann-1",
+      "level": "info",
+      "title": "本周六 02:00-04:00 核心 VPN 网关例行升级",
+      "content": "升级期间远程接入可能短时中断约 5 分钟，如有紧急需要请联系 7×24 值班热线。"
+    },
+    {
+      "id": "ann-2",
+      "level": "success",
+      "title": "新版「新员工入职 IT 礼包」已上线",
+      "content": "一次申请即可自动并行开通域账号、企业邮箱、VPN 与办公电脑领用。"
+    }
+  ],
+  "quickActions": [
+    {
+      "id": "qa-incident",
+      "title": "故障报修",
+      "description": "系统异常、网络断开、电脑故障或报错",
+      "route": "/report-issue",
+      "tone": "rose"
+    },
+    {
+      "id": "qa-catalog",
+      "title": "申请 IT 服务",
+      "description": "账号权限、软硬件申领、入职资源开通",
+      "route": "/catalog",
+      "tone": "blue"
+    },
+    {
+      "id": "qa-tickets",
+      "title": "我的工单进度",
+      "description": "查看已提交事件与请求的实时处理状态",
+      "route": "/my-tickets",
+      "tone": "emerald"
+    },
+    {
+      "id": "qa-approvals",
+      "title": "待我审批",
+      "description": "快速审批团队成员提交的 IT 服务请求",
+      "route": "/my-approvals",
+      "tone": "amber"
+    }
+  ]
+}

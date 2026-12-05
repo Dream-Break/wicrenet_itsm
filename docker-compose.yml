@@ -1,0 +1,42 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: nova-itsm-server
+    ports:
+      - "3100:3100"
+    environment:
+      - PORT=3100
+      - NODE_ENV=production
+      - JWT_SECRET=${JWT_SECRET:-change-me-in-production-itsm-secret}
+      - DATA_DIR=/app/server/data
+      - CONSOLE_ORIGIN=http://localhost:8081
+      - PORTAL_ORIGIN=http://localhost:8082
+    volumes:
+      - ./server/data:/app/server/data
+      - ./server/uploads:/app/server/uploads
+    restart: unless-stopped
+
+  console:
+    build:
+      context: ./apps/console
+      dockerfile: Dockerfile
+    container_name: nova-itsm-console
+    ports:
+      - "8081:80"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+  # Independent DWP Self-Service Portal (optional / deployable separately)
+  portal:
+    build:
+      context: ./apps/portal
+      dockerfile: Dockerfile
+    container_name: nova-itsm-portal
+    ports:
+      - "8082:80"
+    depends_on:
+      - server
+    restart: unless-stopped

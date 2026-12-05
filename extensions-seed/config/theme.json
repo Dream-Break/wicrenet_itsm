@@ -1,0 +1,13 @@
+{
+  "brandName": "NovaITSM",
+  "consoleTitle": "NovaITSM 运维工作台",
+  "portalTitle": "IT 自助服务门户",
+  "tagline": "高效、透明的企业级 IT 服务管理平台",
+  "primaryColor": "#2563eb",
+  "primaryHoverColor": "#1d4ed8",
+  "accentColor": "#4f46e5",
+  "surfaceBg": "#f8fafc",
+  "cardRadius": "12px",
+  "density": "comfortable",
+  "sidebarTheme": "light"
+}

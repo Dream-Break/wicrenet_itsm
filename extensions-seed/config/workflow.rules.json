@@ -1,0 +1,49 @@
+{
+  "version": "1.0.0",
+  "priorityMatrix": {
+    "high": { "high": "P1", "medium": "P2", "low": "P3" },
+    "medium": { "high": "P2", "medium": "P3", "low": "P3" },
+    "low": { "high": "P3", "medium": "P4", "low": "P4" }
+  },
+  "incidentTransitions": {
+    "new": ["assigned", "in_progress", "pending", "resolved", "cancelled"],
+    "assigned": ["in_progress", "pending", "resolved", "cancelled"],
+    "in_progress": ["assigned", "pending", "resolved", "cancelled"],
+    "pending": ["in_progress", "assigned", "resolved", "cancelled"],
+    "resolved": ["closed", "in_progress"],
+    "closed": [],
+    "cancelled": []
+  },
+  "autoCloseResolvedDays": 5,
+  "slaWarningThresholdPercent": 80,
+  "autoAssignmentRules": [
+    {
+      "id": "rule-network",
+      "name": "网络与 VPN 类自动派发至网络运维组",
+      "enabled": true,
+      "match": { "categoryCodePrefix": "NET" },
+      "targetSupportGroupCode": "SG-NET"
+    },
+    {
+      "id": "rule-app",
+      "name": "业务应用类自动派发至应用支持组",
+      "enabled": true,
+      "match": { "categoryCodePrefix": "APP" },
+      "targetSupportGroupCode": "SG-APP"
+    },
+    {
+      "id": "rule-desk",
+      "name": "终端与账号类自动派发至一线服务台",
+      "enabled": true,
+      "match": { "categoryCodePrefix": "DESK" },
+      "targetSupportGroupCode": "SG-DESK"
+    },
+    {
+      "id": "rule-infra",
+      "name": "服务器与数据库类自动派发至基础架构组",
+      "enabled": true,
+      "match": { "categoryCodePrefix": "INFRA" },
+      "targetSupportGroupCode": "SG-INFRA"
+    }
+  ]
+}

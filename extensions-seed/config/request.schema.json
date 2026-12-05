@@ -1,0 +1,36 @@
+{
+  "entity": "service_request",
+  "version": "1.0.0",
+  "listColumns": [
+    { "key": "ticket_no", "label": "请求单号", "width": 135, "visible": true },
+    { "key": "title", "label": "服务请求标题", "width": 260, "visible": true },
+    { "key": "offering_name", "label": "服务项", "width": 160, "visible": true },
+    { "key": "status", "label": "状态", "width": 115, "visible": true },
+    { "key": "requester_name", "label": "申请人", "width": 100, "visible": true },
+    { "key": "support_group_name", "label": "履行组", "width": 130, "visible": true },
+    { "key": "sla_due", "label": "交付 SLA", "width": 145, "visible": true },
+    { "key": "created_at", "label": "申请时间", "width": 150, "visible": true }
+  ],
+  "customFields": [
+    {
+      "key": "cost_center",
+      "label": "成本中心",
+      "type": "text",
+      "required": false,
+      "showInPortal": true,
+      "placeholder": "如 CC-RD-001（选填）"
+    },
+    {
+      "key": "expected_date",
+      "label": "期望交付日期",
+      "type": "date",
+      "required": false,
+      "showInPortal": true
+    }
+  ],
+  "detailLayout": {
+    "showApprovalStepper": true,
+    "showFulfillmentTasks": true,
+    "showCsatPanel": true
+  }
+}

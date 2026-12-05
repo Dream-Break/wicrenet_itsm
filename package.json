@@ -1,0 +1,18 @@
+{
+  "name": "nova-itsm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight AI-Configurable ITSM Platform (Decoupled Agent Console + DWP Self-Service Portal)",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix apps/console install && npm --prefix apps/portal install",
+    "dev": "node scripts/dev.js",
+    "dev:server": "npm --prefix server run dev",
+    "dev:console": "npm --prefix apps/console run dev",
+    "dev:portal": "npm --prefix apps/portal run dev",
+    "build": "npm --prefix apps/console run build && npm --prefix apps/portal run build",
+    "build:console": "npm --prefix apps/console run build",
+    "build:portal": "npm --prefix apps/portal run build",
+    "test": "npm --prefix server test",
+    "db:reset": "node server/src/db/reset.js"
+  }
+}

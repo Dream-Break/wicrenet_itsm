@@ -1,0 +1,80 @@
+{
+  "entity": "incident",
+  "version": "1.0.0",
+  "listColumns": [
+    { "key": "ticket_no", "label": "事件单号", "width": 135, "visible": true },
+    { "key": "title", "label": "摘要", "width": 280, "visible": true },
+    { "key": "priority", "label": "优先级", "width": 85, "visible": true },
+    { "key": "status", "label": "状态", "width": 100, "visible": true },
+    { "key": "category_name", "label": "分类", "width": 140, "visible": true },
+    { "key": "support_group_name", "label": "支持组", "width": 130, "visible": true },
+    { "key": "assignee_name", "label": "处理人", "width": 100, "visible": true },
+    { "key": "sla_resolution_due", "label": "解决 SLA", "width": 145, "visible": true },
+    { "key": "created_at", "label": "创建时间", "width": 150, "visible": true }
+  ],
+  "customFields": [
+    {
+      "key": "affected_system",
+      "label": "受影响业务系统",
+      "type": "select",
+      "options": ["ERP 核心系统", "OA 办公平台", "企业邮箱", "VPN / 内网接入", "CRM 销售系统", "研发 Git / CI 平台", "办公终端与打印", "其他"],
+      "required": false,
+      "showInPortal": true,
+      "showInList": false,
+      "section": "details",
+      "placeholder": "请选择受影响的系统或服务"
+    },
+    {
+      "key": "affected_users_count",
+      "label": "影响人数范围",
+      "type": "select",
+      "options": ["仅本人", "单个部门 (2-20人)", "多个部门 (20-100人)", "全公司 (>100人)"],
+      "required": false,
+      "showInPortal": true,
+      "showInList": false,
+      "section": "details"
+    },
+    {
+      "key": "ci_asset_tag",
+      "label": "关联设备/资产编号",
+      "type": "text",
+      "required": false,
+      "showInPortal": true,
+      "showInList": false,
+      "section": "details",
+      "placeholder": "如 NB-2025-0381 或服务器主机名"
+    },
+    {
+      "key": "root_cause_category",
+      "label": "根因分类",
+      "type": "select",
+      "options": ["软件缺陷", "配置变更引起", "网络/链路抖动", "硬件故障", "权限/账号问题", "用户操作咨询", "第三方服务故障"],
+      "required": false,
+      "requiredOnStatus": ["resolved"],
+      "showInPortal": false,
+      "showInList": false,
+      "section": "resolution",
+      "placeholder": "解决事件时建议填写根因分类"
+    }
+  ],
+  "pendingReasons": [
+    { "value": "awaiting_customer", "label": "等待用户反馈" },
+    { "value": "awaiting_vendor", "label": "等待外部供应商" },
+    { "value": "awaiting_change", "label": "等待变更窗口" },
+    { "value": "awaiting_approval", "label": "等待内部确认" },
+    { "value": "monitoring", "label": "临时恢复观察中" }
+  ],
+  "resolutionCodes": [
+    { "value": "fixed_permanently", "label": "已彻底修复" },
+    { "value": "workaround_applied", "label": "已提供临时规避方案" },
+    { "value": "user_guidance", "label": "用户操作指导解决" },
+    { "value": "duplicate", "label": "重复事件关闭" },
+    { "value": "no_fault_found", "label": "未复现/自动恢复" },
+    { "value": "resolved_by_master", "label": "随主事件批量解决" }
+  ],
+  "detailLayout": {
+    "showSlaPanel": true,
+    "showRelationsPanel": true,
+    "showCustomWidgets": true
+  }
+}
