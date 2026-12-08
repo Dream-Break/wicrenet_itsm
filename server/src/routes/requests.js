@@ -9,6 +9,7 @@ const { runRequestHook } = require('../services/extensionLoader');
 const { dispatchEventNotification } = require('../services/notificationService');
 const { applyCustomFilters } = require('../utils/filterBuilder');
 const { getActiveLlmModel, callChatWithTools } = require('../services/llmClient');
+const { startWorkflowInstance, getInstanceDetail } = require('../services/workflowEngine');
 
 const router = express.Router();
 
@@ -22,10 +23,12 @@ router.get('/catalog', requireAuth, (req, res) => {
     tenantId
   );
   const offerings = queryAll(
-    `SELECT o.*, c.name AS category_name, sg.name AS support_group_name
+    `SELECT o.*, c.name AS category_name, sg.name AS support_group_name,
+            wf.name AS workflow_name, wf.wf_key AS workflow_key
      FROM service_offerings o
      LEFT JOIN service_catalog_categories c ON c.id = o.catalog_category_id
      LEFT JOIN support_groups sg ON sg.id = o.default_support_group_id
+     LEFT JOIN wf_definitions wf ON wf.id = o.workflow_definition_id
      WHERE o.tenant_id = ? ${includeInactive ? '' : 'AND o.is_active = 1'}
      ORDER BY o.sort_order ASC, o.id ASC`,
     tenantId
@@ -141,9 +144,9 @@ router.post('/catalog/offerings', requireAuth, (req, res) => {
   const r = execute(
     `INSERT INTO service_offerings (
       tenant_id, catalog_category_id, code, name, short_desc, description, icon,
-      estimated_delivery_hours, default_support_group_id, form_schema_json,
+      estimated_delivery_hours, default_support_group_id, workflow_definition_id, form_schema_json,
       approval_flow_json, fulfillment_template_json, is_featured, is_active, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
     req.user.tenant_id || 'default',
     Number(b.catalog_category_id),
     String(b.code).trim().toUpperCase(),
@@ -153,6 +156,7 @@ router.post('/catalog/offerings', requireAuth, (req, res) => {
     String(b.icon || 'FileCheck'),
     Number(b.estimated_delivery_hours || 24),
     b.default_support_group_id ? Number(b.default_support_group_id) : null,
+    b.workflow_definition_id ? Number(b.workflow_definition_id) : null,
     JSON.stringify(b.form_schema || []),
     JSON.stringify(b.approval_flow || []),
     JSON.stringify(b.fulfillment_template || []),
@@ -176,7 +180,7 @@ router.patch('/catalog/offerings/:id', requireAuth, (req, res) => {
   execute(
     `UPDATE service_offerings SET
       catalog_category_id = ?, name = ?, short_desc = ?, description = ?, icon = ?,
-      estimated_delivery_hours = ?, default_support_group_id = ?,
+      estimated_delivery_hours = ?, default_support_group_id = ?, workflow_definition_id = ?,
       form_schema_json = ?, approval_flow_json = ?, fulfillment_template_json = ?,
       is_featured = ?, is_active = ?, updated_at = ?
      WHERE id = ?`,
@@ -187,6 +191,7 @@ router.patch('/catalog/offerings/:id', requireAuth, (req, res) => {
     b.icon !== undefined ? String(b.icon) : existing.icon,
     b.estimated_delivery_hours !== undefined ? Number(b.estimated_delivery_hours) : existing.estimated_delivery_hours,
     b.default_support_group_id !== undefined ? (b.default_support_group_id ? Number(b.default_support_group_id) : null) : existing.default_support_group_id,
+    b.workflow_definition_id !== undefined ? (b.workflow_definition_id ? Number(b.workflow_definition_id) : null) : existing.workflow_definition_id,
     b.form_schema !== undefined ? JSON.stringify(b.form_schema) : existing.form_schema_json,
     b.approval_flow !== undefined ? JSON.stringify(b.approval_flow) : existing.approval_flow_json,
     b.fulfillment_template !== undefined ? JSON.stringify(b.fulfillment_template) : existing.fulfillment_template_json,
@@ -346,7 +351,26 @@ router.post('/requests', requireAuth, async (req, res) => {
     );
 
     const createdRow = queryOne('SELECT * FROM service_requests WHERE id = ?', reqId);
-    await initiateRequestApprovals(createdRow, offering);
+    if (offering.workflow_definition_id) {
+      const wfInst = await startWorkflowInstance({
+        definitionId: offering.workflow_definition_id,
+        entityType: 'service_request',
+        entityId: reqId,
+        entityNo: ticketNo,
+        context: {
+          ...draft.form_data,
+          offering_code: offering.code,
+          offering_name: offering.name,
+          requester_id: requesterId,
+          requested_for_id: requestedForId,
+        },
+        user: req.user,
+        tenantId,
+      });
+      execute('UPDATE service_requests SET workflow_instance_id = ? WHERE id = ?', wfInst.id, reqId);
+    } else {
+      await initiateRequestApprovals(createdRow, offering);
+    }
 
     recordAudit({ req, action: 'request.create', entityType: 'service_request', entityId: reqId, summary: `提交服务请求 ${ticketNo}：${draft.title}` });
     const latest = queryOne('SELECT * FROM service_requests WHERE id = ?', reqId);
@@ -405,6 +429,8 @@ router.get('/requests/:id', requireAuth, (req, res) => {
     id
   );
 
+  const workflowInstance = row.workflow_instance_id ? getInstanceDetail(row.workflow_instance_id) : null;
+
   res.json({
     request: {
       ...enrichRequest(row),
@@ -413,6 +439,7 @@ router.get('/requests/:id', requireAuth, (req, res) => {
     approvals,
     tasks,
     workLogs,
+    workflowInstance,
   });
 });
 

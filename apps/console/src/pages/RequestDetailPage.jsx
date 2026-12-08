@@ -12,6 +12,7 @@ import {
   Copy,
   User,
   Check,
+  ArrowRight,
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import { StatusBadge, SlaBadge, formatDateTime } from '../components/UiBits';
@@ -213,6 +214,7 @@ export default function RequestDetailPage({ requestId, user, onLoaded }) {
           <div className="px-5 border-b border-slate-200 flex items-center gap-1 bg-slate-50/60 shrink-0">
             {[
               { id: 'details', label: '申请详情' },
+              ...(data.workflowInstance ? [{ id: 'workflow', label: `DAG 流程进度 (${data.workflowInstance.instance_no})` }] : []),
               { id: 'tasks', label: `履行任务 (${tasks.length})` },
               { id: 'approvals', label: `审批链路 (${approvals.length})` },
             ].map((t) => (
@@ -248,6 +250,48 @@ export default function RequestDetailPage({ requestId, user, onLoaded }) {
                   <button onClick={() => handleDecide(myPendingApproval.id, 'approve')} className="px-4 py-1.5 text-xs font-medium rounded-md bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5" /> 同意通过
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* Live DAG Workflow Engine Ribbon (Always visible when driven by DAG!) */}
+            {data.workflowInstance && subTab === 'details' && (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/90 space-y-2.5 max-w-4xl">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-900 flex items-center gap-1.5">
+                    <GitBranch className="w-3.5 h-3.5 text-brand" />
+                    由 DAG 流程引擎实时驱动：{data.workflowInstance.wf_name}
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                      {data.workflowInstance.instance_no}
+                    </span>
+                  </span>
+                  <button onClick={() => setSubTab('workflow')} className="text-[11px] font-medium text-brand hover:underline">
+                    查看执行日志 ({(data.workflowInstance.logs || []).length}) →
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(data.workflowInstance.dag?.nodes || []).map((n, idx, arr) => {
+                    const done = (data.workflowInstance.completed_node_ids || []).includes(n.id);
+                    const waiting = (data.workflowInstance.current_node_ids || []).includes(n.id);
+                    return (
+                      <React.Fragment key={n.id}>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border ${
+                            done
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : waiting
+                                ? 'bg-amber-50 border-amber-300 text-amber-900 ring-2 ring-amber-400/25'
+                                : 'bg-white border-slate-200 text-slate-400'
+                          }`}
+                        >
+                          {done && <Check className="w-3 h-3 text-emerald-600" />}
+                          {waiting && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />}
+                          {n.label}
+                        </span>
+                        {idx < arr.length - 1 && <ArrowRight className="w-3 h-3 text-slate-300" />}
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -351,6 +395,63 @@ export default function RequestDetailPage({ requestId, user, onLoaded }) {
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* SUB-TAB DAG WORKFLOW TRACE */}
+            {subTab === 'workflow' && data.workflowInstance && (
+              <div className="space-y-4 max-w-4xl text-xs">
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-slate-900">{data.workflowInstance.wf_name}</div>
+                      <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                        实例 {data.workflowInstance.instance_no} · v{data.workflowInstance.wf_version} · 状态：{data.workflowInstance.status}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(data.workflowInstance.dag?.nodes || []).map((n, idx, arr) => {
+                      const done = (data.workflowInstance.completed_node_ids || []).includes(n.id);
+                      const waiting = (data.workflowInstance.current_node_ids || []).includes(n.id);
+                      return (
+                        <React.Fragment key={n.id}>
+                          <div
+                            className={`px-3 py-2 rounded-lg border ${
+                              done
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : waiting
+                                  ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                  : 'bg-white border-slate-200 text-slate-400'
+                            }`}
+                          >
+                            <div className="text-[10px] opacity-70 uppercase">{n.type}</div>
+                            <div>{n.label}</div>
+                          </div>
+                          {idx < arr.length - 1 && <ArrowRight className="w-3.5 h-3.5 text-slate-300" />}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="font-semibold text-slate-800">DAG 节点执行日志 ({(data.workflowInstance.logs || []).length})</div>
+                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                    {(data.workflowInstance.logs || []).map((lg) => (
+                      <div key={lg.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                        <div>
+                          <span className="font-semibold text-slate-800 mr-2">{lg.node_label}</span>
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{lg.node_type}</span>
+                          <span className={`ml-2 text-[10px] font-semibold ${lg.status === 'completed' ? 'text-emerald-600' : lg.status === 'failed' ? 'text-rose-600' : 'text-amber-700'}`}>
+                            {lg.status}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-slate-400">{lg.actor_name} · {formatDateTime(lg.created_at)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
 

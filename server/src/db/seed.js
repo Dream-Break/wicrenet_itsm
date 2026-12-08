@@ -272,28 +272,50 @@ function ensureGovernanceSeeds() {
         wf_key: 'wf.sr.onboarding_parallel',
         name: '新员工入职资源并行开通流',
         module_type: 'service_request',
-        description: '主管与 IT 复核审批通过后，自动并行分派「域账号/邮箱」与「电脑装机」，汇聚后再解锁「VPN 开通」',
+        description: '直属主管与 IT 主管双级审批通过后，自动并行分派「域账号/邮箱」与「电脑装机」，汇聚后再解锁「VPN 开通」并自动交付',
         dag: {
           variables: [],
           nodes: [
-            { id: 'n_start', type: 'start', label: '员工提交入职礼包', position: { x: 50, y: 160 }, config: {} },
-            { id: 'n_app1', type: 'approval', label: '直属主管审批', position: { x: 250, y: 160 }, config: { approver_type: 'direct_manager' } },
-            { id: 'n_split', type: 'parallel_split', label: '并行分发', position: { x: 450, y: 160 }, config: {} },
-            { id: 'n_t1', type: 'sub_task', label: '开通 AD 账号与邮箱', position: { x: 650, y: 70 }, config: { support_group_code: 'SG-DESK' } },
-            { id: 'n_t2', type: 'sub_task', label: '办公电脑标准装机', position: { x: 650, y: 250 }, config: { support_group_code: 'SG-DESK' } },
-            { id: 'n_join', type: 'parallel_join', label: '并行汇聚', position: { x: 870, y: 160 }, config: {} },
-            { id: 'n_t3', type: 'sub_task', label: '开通研发 VPN 策略', position: { x: 1050, y: 160 }, config: { support_group_code: 'SG-NET' } },
-            { id: 'n_end', type: 'end', label: '交付完成', position: { x: 1240, y: 160 }, config: {} },
+            { id: 'n_start', type: 'start', label: '员工提交入职礼包', position: { x: 40, y: 160 }, config: {} },
+            { id: 'n_app1', type: 'approval', label: '直属主管审批', position: { x: 220, y: 160 }, config: { approver_type: 'direct_manager', mode: 'serial' } },
+            { id: 'n_app2', type: 'approval', label: 'IT 运维主管复核', position: { x: 410, y: 160 }, config: { approver_type: 'support_group_lead', support_group_code: 'SG-DESK', mode: 'serial' } },
+            { id: 'n_split', type: 'parallel_split', label: '并行分发', position: { x: 600, y: 160 }, config: {} },
+            { id: 'n_t1', type: 'sub_task', label: '开通域账号与企业邮箱', position: { x: 790, y: 70 }, config: { support_group_code: 'SG-DESK', task_title: '开通域账号与企业邮箱' } },
+            { id: 'n_t2', type: 'sub_task', label: '办公电脑备货与标准镜像装机', position: { x: 790, y: 250 }, config: { support_group_code: 'SG-DESK', task_title: '办公电脑备货与标准镜像装机' } },
+            { id: 'n_join', type: 'parallel_join', label: '并行汇聚', position: { x: 1000, y: 160 }, config: {} },
+            { id: 'n_t3', type: 'sub_task', label: '开通远程 VPN 与研发内网策略', position: { x: 1180, y: 160 }, config: { support_group_code: 'SG-NET', task_title: '开通远程 VPN 与研发内网策略' } },
+            { id: 'n_end', type: 'end', label: '交付完成', position: { x: 1380, y: 160 }, config: {} },
           ],
           edges: [
             { id: 'e1', source: 'n_start', target: 'n_app1' },
-            { id: 'e2', source: 'n_app1', target: 'n_split' },
+            { id: 'e1b', source: 'n_app1', target: 'n_app2' },
+            { id: 'e2', source: 'n_app2', target: 'n_split' },
             { id: 'e3', source: 'n_split', target: 'n_t1' },
             { id: 'e4', source: 'n_split', target: 'n_t2' },
             { id: 'e5', source: 'n_t1', target: 'n_join' },
             { id: 'e6', source: 'n_t2', target: 'n_join' },
             { id: 'e7', source: 'n_join', target: 'n_t3' },
             { id: 'e8', source: 'n_t3', target: 'n_end' },
+          ],
+        },
+      },
+      {
+        wf_key: 'wf.sr.standard_approval',
+        name: '通用服务请求审批与履约流',
+        module_type: 'service_request',
+        description: '适用于 VPN 权限、办公电脑申领、软件安装等标准服务请求：主管审批 → 专业支持组履约 → 自动交付通知',
+        dag: {
+          variables: [],
+          nodes: [
+            { id: 'n_start', type: 'start', label: '提交服务请求', position: { x: 60, y: 150 }, config: {} },
+            { id: 'n_app1', type: 'approval', label: '直属主管审批', position: { x: 270, y: 150 }, config: { approver_type: 'direct_manager', mode: 'serial' } },
+            { id: 'n_task', type: 'sub_task', label: '专业支持组办理交付', position: { x: 510, y: 150 }, config: { support_group_code: 'SG-NET', task_title: '按表单要求执行资源开通与验证' } },
+            { id: 'n_end', type: 'end', label: '交付闭环', position: { x: 760, y: 150 }, config: {} },
+          ],
+          edges: [
+            { id: 'e1', source: 'n_start', target: 'n_app1' },
+            { id: 'e2', source: 'n_app1', target: 'n_task' },
+            { id: 'e3', source: 'n_task', target: 'n_end' },
           ],
         },
       },
@@ -432,6 +454,114 @@ function ensureGovernanceSeeds() {
        ('platform.license', '{"edition":"Enterprise Edition","licensedTo":"内部自研平台团队","maxAgents":200,"maxCis":50000,"expiresAt":"2027-12-31","modules":["Incident","ServiceRequest","Approval","CMDB","WorkflowDAG","Change","AISandbox"]}', ?)`,
       ts, ts
     );
+  }
+
+  // 11. Backfill CMDB Class Dynamic Field Schemas (for existing and fresh DBs)
+  const defaultClassSchemas = {
+    CI_ROOT: [
+      { key: 'owner_dept', label: '资产归属部门', type: 'text', required: false, placeholder: '如：金融事业部 / 研发中心' },
+    ],
+    BUSINESS_SERVICE: [
+      { key: 'tier', label: '业务等级', type: 'select', required: true, options: ['Tier-0', 'Tier-1', 'Tier-2'] },
+      { key: 'rto', label: 'RTO 恢复目标', type: 'text', required: false, placeholder: '如 15m' },
+    ],
+    APP_SERVICE: [
+      { key: 'runtime', label: '运行环境', type: 'select', required: false, options: ['Go 1.24', 'Java 21', 'Node.js 22', 'Python 3.12'] },
+      { key: 'replicas', label: '实例副本数', type: 'number', required: false, placeholder: '如 4' },
+      { key: 'port', label: '服务端口', type: 'number', required: false, placeholder: '如 8080' },
+    ],
+    DATABASE: [
+      { key: 'cpu', label: 'CPU 规格', type: 'text', required: false, placeholder: '如 32C' },
+      { key: 'memory', label: '内存容量', type: 'text', required: false, placeholder: '如 128GB' },
+      { key: 'storage', label: '存储容量', type: 'text', required: false, placeholder: '如 4TB NVMe' },
+      { key: 'ha_mode', label: '高可用模式', type: 'select', required: false, options: ['主从同步', 'MGR 集群', '单节点'] },
+    ],
+    CACHE_MQ: [
+      { key: 'nodes', label: '节点数量', type: 'number', required: false, placeholder: '如 6' },
+      { key: 'memory', label: '内存配额', type: 'text', required: false, placeholder: '如 64GB' },
+    ],
+    K8S_CLUSTER: [
+      { key: 'worker_nodes', label: 'Worker 节点数', type: 'number', required: false, placeholder: '如 24' },
+      { key: 'total_cpu', label: '总算力 (CPU)', type: 'text', required: false, placeholder: '如 1536C' },
+    ],
+    PHYSICAL_HOST: [
+      { key: 'bmc_ip', label: '带外 BMC IP', type: 'text', required: false, placeholder: '192.168.100.x' },
+      { key: 'rack', label: '机柜 U 位', type: 'text', required: false, placeholder: '如 B04-U12' },
+    ],
+    WORKSTATION: [
+      { key: 'model', label: '设备型号', type: 'text', required: false, placeholder: '如 ThinkPad X1 Carbon' },
+      { key: 'sn', label: '设备序列号 (SN)', type: 'text', required: false },
+    ],
+  };
+  for (const [code, schemaFields] of Object.entries(defaultClassSchemas)) {
+    execute(
+      "UPDATE cmdb_classes SET schema_json = ? WHERE code = ? AND (schema_json IS NULL OR schema_json = '' OR schema_json = '[]')",
+      JSON.stringify(schemaFields),
+      code
+    );
+  }
+
+  // 12. Ensure standard SR DAG workflows exist and bind Service Offerings to DAG Workflow Engine
+  const adminU = queryOne("SELECT id, full_name FROM users WHERE username = 'admin'");
+  const stdWf = queryOne("SELECT id FROM wf_definitions WHERE wf_key = 'wf.sr.standard_approval'");
+  if (!stdWf) {
+    const stdDag = {
+      variables: [],
+      nodes: [
+        { id: 'n_start', type: 'start', label: '提交服务请求', position: { x: 60, y: 150 }, config: {} },
+        { id: 'n_app1', type: 'approval', label: '直属主管审批', position: { x: 270, y: 150 }, config: { approver_type: 'direct_manager', mode: 'serial' } },
+        { id: 'n_task', type: 'sub_task', label: '专业支持组办理交付', position: { x: 510, y: 150 }, config: { support_group_code: 'SG-NET', task_title: '按表单要求执行资源开通与验证' } },
+        { id: 'n_end', type: 'end', label: '交付闭环', position: { x: 760, y: 150 }, config: {} },
+      ],
+      edges: [
+        { id: 'e1', source: 'n_start', target: 'n_app1' },
+        { id: 'e2', source: 'n_app1', target: 'n_task' },
+        { id: 'e3', source: 'n_task', target: 'n_end' },
+      ],
+    };
+    execute(
+      `INSERT INTO wf_definitions (wf_key, name, module_type, description, version, status, dag_json, created_by, created_by_name, created_at, updated_at)
+       VALUES ('wf.sr.standard_approval', '通用服务请求审批与履约流', 'service_request', '适用于 VPN 权限、办公电脑申领、软件安装等标准服务请求：主管审批 → 专业支持组履约 → 自动交付通知', 1, 'published', ?, ?, ?, ?, ?)`,
+      JSON.stringify(stdDag), adminU?.id || 1, adminU?.full_name || '张明', ts, ts
+    );
+  }
+  const onbWf = queryOne("SELECT id, dag_json FROM wf_definitions WHERE wf_key = 'wf.sr.onboarding_parallel'");
+  if (onbWf && !String(onbWf.dag_json || '').includes('n_app2')) {
+    const upgradedOnb = {
+      variables: [],
+      nodes: [
+        { id: 'n_start', type: 'start', label: '员工提交入职礼包', position: { x: 40, y: 160 }, config: {} },
+        { id: 'n_app1', type: 'approval', label: '直属主管审批', position: { x: 220, y: 160 }, config: { approver_type: 'direct_manager', mode: 'serial' } },
+        { id: 'n_app2', type: 'approval', label: 'IT 运维主管复核', position: { x: 410, y: 160 }, config: { approver_type: 'support_group_lead', support_group_code: 'SG-DESK', mode: 'serial' } },
+        { id: 'n_split', type: 'parallel_split', label: '并行分发', position: { x: 600, y: 160 }, config: {} },
+        { id: 'n_t1', type: 'sub_task', label: '开通域账号与企业邮箱', position: { x: 790, y: 70 }, config: { support_group_code: 'SG-DESK', task_title: '开通域账号与企业邮箱' } },
+        { id: 'n_t2', type: 'sub_task', label: '办公电脑备货与标准镜像装机', position: { x: 790, y: 250 }, config: { support_group_code: 'SG-DESK', task_title: '办公电脑备货与标准镜像装机' } },
+        { id: 'n_join', type: 'parallel_join', label: '并行汇聚', position: { x: 1000, y: 160 }, config: {} },
+        { id: 'n_t3', type: 'sub_task', label: '开通远程 VPN 与研发内网策略', position: { x: 1180, y: 160 }, config: { support_group_code: 'SG-NET', task_title: '开通远程 VPN 与研发内网策略' } },
+        { id: 'n_end', type: 'end', label: '交付完成', position: { x: 1380, y: 160 }, config: {} },
+      ],
+      edges: [
+        { id: 'e1', source: 'n_start', target: 'n_app1' },
+        { id: 'e1b', source: 'n_app1', target: 'n_app2' },
+        { id: 'e2', source: 'n_app2', target: 'n_split' },
+        { id: 'e3', source: 'n_split', target: 'n_t1' },
+        { id: 'e4', source: 'n_split', target: 'n_t2' },
+        { id: 'e5', source: 'n_t1', target: 'n_join' },
+        { id: 'e6', source: 'n_t2', target: 'n_join' },
+        { id: 'e7', source: 'n_join', target: 'n_t3' },
+        { id: 'e8', source: 'n_t3', target: 'n_end' },
+      ],
+    };
+    execute('UPDATE wf_definitions SET dag_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(upgradedOnb), ts, onbWf.id);
+  }
+
+  const wfOnbId = queryOne("SELECT id FROM wf_definitions WHERE wf_key = 'wf.sr.onboarding_parallel'")?.id;
+  const wfStdId = queryOne("SELECT id FROM wf_definitions WHERE wf_key = 'wf.sr.standard_approval'")?.id;
+  if (wfOnbId) {
+    execute("UPDATE service_offerings SET workflow_definition_id = ? WHERE code = 'SR-ONBOARD' AND workflow_definition_id IS NULL", wfOnbId);
+  }
+  if (wfStdId) {
+    execute("UPDATE service_offerings SET workflow_definition_id = ? WHERE code IN ('SR-VPN', 'SR-LAPTOP', 'SR-SOFTWARE') AND workflow_definition_id IS NULL", wfStdId);
   }
 }
 

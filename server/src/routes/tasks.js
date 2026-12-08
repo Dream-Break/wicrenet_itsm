@@ -198,7 +198,12 @@ router.patch('/:id', requireAuth, async (req, res) => {
   }
 
   if (['completed', 'cancelled'].includes(nextStatus)) {
-    await onTaskStatusChanged(id, req.user);
+    if (task.wf_instance_id && task.wf_node_id) {
+      const { completeWaitingNode } = require('../services/workflowEngine');
+      await completeWaitingNode(task.wf_instance_id, task.wf_node_id, 'approve', req.user);
+    } else {
+      await onTaskStatusChanged(id, req.user);
+    }
   }
   recordAudit({ req, action: 'task.update', entityType: 'task', entityId: id, summary: `更新任务 ${task.task_no} 状态为 ${nextStatus}` });
   res.json({ task: queryOne('SELECT * FROM tasks WHERE id = ?', id) });

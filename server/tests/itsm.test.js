@@ -217,13 +217,11 @@ test('3. Service Request end-to-end: Submit -> Multi-level Approval -> Serial/Pa
 
   const detail1 = await api(`/api/requests/${srId}`, { token: agentToken });
   assert.equal(detail1.json.request.status, 'in_fulfillment');
-  assert.equal(detail1.json.tasks.length, 3);
+  assert.ok(detail1.json.workflowInstance, 'SR-ONBOARD is now driven by live DAG workflow instance');
   const openTasks = detail1.json.tasks.filter((t) => t.status === 'open');
-  const blockedTasks = detail1.json.tasks.filter((t) => t.status === 'blocked');
-  assert.equal(openTasks.length, 2);
-  assert.equal(blockedTasks.length, 1);
+  assert.equal(openTasks.length, 2, 'DAG parallel_split should spawn 2 open parallel tasks');
 
-  // Complete both parallel stage-1 tasks -> stage-2 blocked task unlocks!
+  // Complete both parallel tasks -> DAG parallel_join unlocks & spawns VPN task!
   for (const t of openTasks) {
     const r = await api(`/api/tasks/${t.id}`, {
       method: 'PATCH',
@@ -234,10 +232,10 @@ test('3. Service Request end-to-end: Submit -> Multi-level Approval -> Serial/Pa
   }
 
   const detail2 = await api(`/api/requests/${srId}`, { token: agentToken });
-  const stage2 = detail2.json.tasks.find((t) => t.seq_order === 2);
-  assert.equal(stage2.status, 'open', 'stage 2 serial task must unlock automatically');
+  const stage2 = detail2.json.tasks.find((t) => t.status === 'open');
+  assert.ok(stage2, 'DAG parallel_join must spawn the downstream VPN task automatically');
 
-  // Complete stage 2 task -> parent Service Request auto-transitions to fulfilled!
+  // Complete stage 2 task -> DAG reaches END and parent Service Request auto-transitions to fulfilled!
   const comp2 = await api(`/api/tasks/${stage2.id}`, {
     method: 'PATCH',
     token: agentToken,
@@ -247,6 +245,7 @@ test('3. Service Request end-to-end: Submit -> Multi-level Approval -> Serial/Pa
 
   const detail3 = await api(`/api/requests/${srId}`, { token: agentToken });
   assert.equal(detail3.json.request.status, 'fulfilled');
+  assert.equal(detail3.json.workflowInstance.status, 'completed');
 });
 
 test('4. AI Git Sandbox: Create -> AI Chat Edit -> Isolated Preview Proxy -> Merge Hot-Apply -> Rollback', async () => {
@@ -625,6 +624,79 @@ test('8. CMDB Topology & Cycle Guard, Visual DAG Workflow Engine, Change Managem
   const health = await api('/api/admin/system-health', { token: adminToken });
   assert.equal(health.status, 200);
   assert.ok(health.json.counts.cis >= 10);
+
+  // 5. CMDB Custom Class Schema Inheritance & Required Field Validation
+  const rootCls = topo.json.classes.find((c) => c.code === 'CI_ROOT');
+  const newCls = await api('/api/cmdb/classes', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      code: 'LOAD_BALANCER',
+      name: '负载均衡器',
+      layer: 'infra',
+      parent_id: rootCls.id,
+      schema: [{ key: 'vip_address', label: '虚拟 VIP', type: 'text', required: true }],
+    },
+  });
+  assert.equal(newCls.status, 201, newCls.text);
+  const badCi = await api('/api/cmdb/cis', {
+    method: 'POST',
+    token: adminToken,
+    body: { ci_code: 'LB-SH-01', name: '上海 F5 负载均衡', class_id: newCls.json.id, attributes: {} },
+  });
+  assert.equal(badCi.status, 400, 'missing required class field must be blocked');
+  const goodCi = await api('/api/cmdb/cis', {
+    method: 'POST',
+    token: adminToken,
+    body: { ci_code: 'LB-SH-01', name: '上海 F5 负载均衡', class_id: newCls.json.id, attributes: { vip_address: '10.99.0.1', owner_dept: '基础设施部' } },
+  });
+  assert.equal(goodCi.status, 201, goodCi.text);
+
+  // 6. Service Request fully driven by DAG Workflow Engine (Submit -> Approval -> Task -> Auto-Fulfill)
+  const empToken = await login('emp1');
+  const mgrToken = await login('manager');
+  const cat = await api('/api/catalog', { token: empToken });
+  const vpnOff = cat.json.offerings.find((o) => o.code === 'SR-VPN');
+  assert.ok(vpnOff && vpnOff.workflow_definition_id, 'SR-VPN should be bound to DAG workflow');
+
+  const dagSr = await api('/api/requests', {
+    method: 'POST',
+    token: empToken,
+    body: { offering_id: vpnOff.id, form_data: { access_scope: '研发内网', duration: '30 天', reason: 'DAG 闭环测试' } },
+  });
+  assert.equal(dagSr.status, 201, dagSr.text);
+  const dagSrId = dagSr.json.request.id;
+  assert.ok(dagSr.json.request.workflow_instance_id, 'SR must hold live workflow_instance_id');
+  assert.equal(dagSr.json.request.status, 'pending_approval');
+
+  const dagSrDetail1 = await api(`/api/requests/${dagSrId}`, { token: adminToken });
+  assert.ok(dagSrDetail1.json.workflowInstance);
+  const pendingApp = dagSrDetail1.json.approvals.find((a) => a.status === 'pending');
+  assert.ok(pendingApp && pendingApp.wf_instance_id);
+
+  // Approve -> DAG advances to sub_task and spawns real Task
+  const appDecide = await api(`/api/approvals/${pendingApp.id}/decide`, {
+    method: 'POST',
+    token: mgrToken,
+    body: { action: 'approve', comment: '同意开通' },
+  });
+  assert.equal(appDecide.status, 200, appDecide.text);
+
+  const dagSrDetail2 = await api(`/api/requests/${dagSrId}`, { token: adminToken });
+  assert.equal(dagSrDetail2.json.request.status, 'in_fulfillment');
+  assert.equal(dagSrDetail2.json.tasks.length, 1);
+
+  // Complete Task -> DAG reaches END and auto-fulfills SR!
+  const doneTask = await api(`/api/tasks/${dagSrDetail2.json.tasks[0].id}`, {
+    method: 'PATCH',
+    token: adminToken,
+    body: { status: 'completed', completion_notes: 'VPN 策略已下发' },
+  });
+  assert.equal(doneTask.status, 200, doneTask.text);
+
+  const dagSrDetail3 = await api(`/api/requests/${dagSrId}`, { token: adminToken });
+  assert.equal(dagSrDetail3.json.request.status, 'fulfilled');
+  assert.equal(dagSrDetail3.json.workflowInstance.status, 'completed');
 });
 
 

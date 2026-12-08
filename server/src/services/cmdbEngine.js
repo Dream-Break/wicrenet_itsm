@@ -140,12 +140,37 @@ function computeMultiCiBlastRadius(ciIds, tenantId = 'default') {
   };
 }
 
-function getFullTopology(tenantId = 'default') {
-  const classes = queryAll('SELECT * FROM cmdb_classes WHERE tenant_id = ? ORDER BY path ASC', tenantId).map((c) => ({
+function buildClassesWithInheritance(tenantId = 'default') {
+  const raw = queryAll('SELECT * FROM cmdb_classes WHERE tenant_id = ? ORDER BY path ASC', tenantId).map((c) => ({
     ...c,
     traits: parseJson(c.traits_json, []),
     schema: parseJson(c.schema_json, []),
   }));
+  const byId = new Map(raw.map((c) => [Number(c.id), c]));
+  return raw.map((c) => {
+    const chain = [];
+    let cur = c;
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parent_id ? byId.get(Number(cur.parent_id)) : null;
+    }
+    const mergedSchema = [];
+    const seenKeys = new Set();
+    for (const anc of chain) {
+      for (const f of anc.schema || []) {
+        if (!f?.key || seenKeys.has(f.key)) continue;
+        seenKeys.add(f.key);
+        mergedSchema.push({ ...f, inheritedFrom: anc.id === c.id ? null : anc.name });
+      }
+    }
+    return { ...c, effectiveSchema: mergedSchema };
+  });
+}
+
+function getFullTopology(tenantId = 'default') {
+  const classes = buildClassesWithInheritance(tenantId);
 
   const cis = queryAll(
     `SELECT c.*, cls.code AS class_code, cls.name AS class_name, cls.icon AS class_icon,
@@ -189,4 +214,5 @@ module.exports = {
   computeImpactAnalysis,
   computeMultiCiBlastRadius,
   getFullTopology,
+  buildClassesWithInheritance,
 };

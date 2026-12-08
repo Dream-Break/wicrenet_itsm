@@ -34,6 +34,8 @@ import {
   ArrowUpRight,
   ShieldAlert,
   RotateCcw,
+  Edit3,
+  Settings2,
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import { NiceSelect, StatusBadge, PriorityBadge, formatDateTime } from '../components/UiBits';
@@ -198,11 +200,13 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
   const [layerFilter, setLayerFilter] = useState('all');
   const [classFilter, setClassFilter] = useState('');
 
-  // Modals
+  // Modals: Create/Edit CI, Create/Edit CI Class Schema, Create Relation
   const [showCreateCi, setShowCreateCi] = useState(false);
+  const [editingCiId, setEditingCiId] = useState(null);
   const [ciForm, setCiForm] = useState({
-    ci_code: '', name: '', class_id: '', env_tier: 'prod', region: '华东-上海', ip_address: '', version: '', owner_group_id: '', description: '',
+    ci_code: '', name: '', class_id: '', env_tier: 'prod', lifecycle_status: 'active', region: '华东-上海', ip_address: '', version: '', owner_group_id: '', description: '', attributes: {},
   });
+  const [editingClass, setEditingClass] = useState(null);
   const [showCreateRel, setShowCreateRel] = useState(false);
   const [relForm, setRelForm] = useState({ source_ci_id: '', target_ci_id: '', relation_type: 'DEPENDS_ON', description: '' });
 
@@ -268,13 +272,133 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
     loadCiDetail(target.id, true);
   }
 
-  async function handleCreateCi(e) {
+  function openNewCiModal(defaultClassId = '') {
+    setEditingCiId(null);
+    const firstNonRoot = (topo.classes || []).find((c) => c.code !== 'CI_ROOT');
+    setCiForm({
+      ci_code: '',
+      name: '',
+      class_id: defaultClassId ? String(defaultClassId) : String(firstNonRoot?.id || ''),
+      env_tier: 'prod',
+      lifecycle_status: 'active',
+      region: '华东-上海',
+      ip_address: '',
+      version: '',
+      owner_group_id: '',
+      description: '',
+      attributes: {},
+    });
+    setShowCreateCi(true);
+  }
+
+  function openEditCiModal(ci) {
+    setEditingCiId(ci.id);
+    setCiForm({
+      ci_code: ci.ci_code || '',
+      name: ci.name || '',
+      class_id: String(ci.class_id || ''),
+      env_tier: ci.env_tier || 'prod',
+      lifecycle_status: ci.lifecycle_status || 'active',
+      region: ci.region || '华东-上海',
+      ip_address: ci.ip_address || '',
+      version: ci.version || '',
+      owner_group_id: ci.owner_group_id ? String(ci.owner_group_id) : '',
+      description: ci.description || '',
+      attributes: { ...(ci.attributes || {}) },
+    });
+    setShowCreateCi(true);
+  }
+
+  async function handleSaveCi(e) {
     e.preventDefault();
     try {
-      await apiFetch('/api/cmdb/cis', { method: 'POST', body: ciForm });
-      showToast(`已新增配置项 ${ciForm.ci_code.toUpperCase()}`, 'success');
+      if (editingCiId) {
+        await apiFetch(`/api/cmdb/cis/${editingCiId}`, { method: 'PATCH', body: ciForm });
+        showToast(`已更新配置项 ${ciForm.ci_code}（变更已写入字段审计）`, 'success');
+      } else {
+        await apiFetch('/api/cmdb/cis', { method: 'POST', body: ciForm });
+        showToast(`已新增配置项 ${ciForm.ci_code.toUpperCase()}`, 'success');
+      }
       setShowCreateCi(false);
-      setCiForm({ ci_code: '', name: '', class_id: '', env_tier: 'prod', region: '华东-上海', ip_address: '', version: '', owner_group_id: '', description: '' });
+      setEditingCiId(null);
+      await loadTopology();
+      if (editingCiId && selectedCiId === editingCiId) {
+        await loadCiDetail(editingCiId, impactMode);
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function openClassEditor(cls = null) {
+    const rootCls = (topo.classes || []).find((c) => c.code === 'CI_ROOT');
+    if (cls) {
+      setEditingClass({
+        id: cls.id,
+        code: cls.code,
+        name: cls.name,
+        layer: cls.layer || 'application',
+        parent_id: cls.parent_id ? String(cls.parent_id) : '',
+        icon: cls.icon || 'Server',
+        traitsText: (cls.traits || []).join(', '),
+        description: cls.description || '',
+        schema: (cls.schema || []).map((f) => ({
+          key: f.key || '',
+          label: f.label || '',
+          type: f.type || 'text',
+          required: Boolean(f.required),
+          optionsText: Array.isArray(f.options) ? f.options.join(', ') : '',
+          placeholder: f.placeholder || '',
+        })),
+      });
+    } else {
+      setEditingClass({
+        id: null,
+        code: '',
+        name: '',
+        layer: 'application',
+        parent_id: rootCls ? String(rootCls.id) : '',
+        icon: 'Server',
+        traitsText: 'Monitorable',
+        description: '',
+        schema: [
+          { key: 'owner_contact', label: '运维接口人', type: 'text', required: false, optionsText: '', placeholder: '姓名或工号' },
+        ],
+      });
+    }
+  }
+
+  async function handleSaveClass(e) {
+    e.preventDefault();
+    if (!editingClass) return;
+    const payload = {
+      code: editingClass.code,
+      name: editingClass.name,
+      layer: editingClass.layer,
+      parent_id: editingClass.parent_id ? Number(editingClass.parent_id) : null,
+      icon: editingClass.icon,
+      traits: editingClass.traitsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+      description: editingClass.description,
+      schema: (editingClass.schema || [])
+        .filter((f) => f.key.trim() && f.label.trim())
+        .map((f) => ({
+          key: f.key.trim(),
+          label: f.label.trim(),
+          type: f.type || 'text',
+          required: Boolean(f.required),
+          placeholder: f.placeholder || '',
+          ...(f.type === 'select' ? { options: (f.optionsText || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean) } : {}),
+        })),
+    };
+    try {
+      if (editingClass.id) {
+        await apiFetch(`/api/cmdb/classes/${editingClass.id}`, { method: 'PATCH', body: payload });
+        showToast(`已保存类模型「${payload.name}」的字段配置`, 'success');
+      } else {
+        await apiFetch('/api/cmdb/classes', { method: 'POST', body: payload });
+        showToast(`已新建 CMDB 模型类「${payload.name}」`, 'success');
+      }
+      setEditingClass(null);
       loadTopology();
     } catch (err) {
       showToast(err.message, 'error');
@@ -344,7 +468,7 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
             {[
               { id: 'topology', label: '动态拓扑与影响面', icon: GitBranch },
               { id: 'inventory', label: 'CI 资产台账', icon: LayoutGrid },
-              { id: 'ontology', label: '类继承与关系护栏', icon: Layers },
+              { id: 'ontology', label: '类模型与字段配置', icon: Layers },
             ].map((t) => {
               const Icon = t.icon;
               return (
@@ -370,7 +494,7 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
             <Link2 className="w-3.5 h-3.5" /> 新增依赖边
           </button>
           <button
-            onClick={() => setShowCreateCi(true)}
+            onClick={() => openNewCiModal()}
             className="px-3 py-1.5 text-xs font-medium rounded-md btn-brand flex items-center gap-1"
           >
             <Plus className="w-3.5 h-3.5" /> 新建 CI
@@ -469,9 +593,17 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
                   </div>
                   <div className="text-sm font-semibold text-slate-900 mt-0.5 truncate">{ciDetail.ci.name}</div>
                 </div>
-                <button onClick={() => { setSelectedCiId(null); setCiDetail(null); setImpactMode(false); }} className="p-1 rounded hover:bg-slate-100 text-slate-400">
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => openEditCiModal(ciDetail.ci)}
+                    className="px-2 py-1 rounded text-[11px] font-medium border border-slate-200 hover:border-brand hover:text-brand inline-flex items-center gap-1"
+                  >
+                    <Edit3 className="w-3 h-3" /> 编辑
+                  </button>
+                  <button onClick={() => { setSelectedCiId(null); setCiDetail(null); setImpactMode(false); }} className="p-1 rounded hover:bg-slate-100 text-slate-400">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
@@ -710,6 +842,12 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
                         <td className="py-2.5 px-3 text-slate-600">{ci.owner_group_name || '-'}</td>
                         <td className="py-2.5 pl-3 pr-4 text-right space-x-2">
                           <button
+                            onClick={() => openEditCiModal(ci)}
+                            className="text-slate-600 hover:text-brand font-medium"
+                          >
+                            编辑
+                          </button>
+                          <button
                             onClick={() => { setSubTab('topology'); loadCiDetail(ci.id, true); }}
                             className="text-brand hover:underline font-medium"
                           >
@@ -729,26 +867,74 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
         </div>
       )}
 
-      {/* TAB 3: ONTOLOGY & RELATION GUARDRAILS */}
+      {/* TAB 3: ONTOLOGY, CLASS FIELD SCHEMA MANAGER & RELATION GUARDRAILS */}
       {subTab === 'ontology' && (
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">CMDB 类继承模型与自定义字段配置（{topo.classes.length} 个类）</h2>
+              <p className="text-xs text-slate-500 mt-0.5">子类自动继承父类的自定义属性字段，新建或编辑 CI 时将按所属类动态渲染表单并校验必填项</p>
+            </div>
+            <button onClick={() => openClassEditor(null)} className="px-3 py-1.5 text-xs font-medium rounded-md btn-brand flex items-center gap-1">
+              <Plus className="w-3.5 h-3.5" /> 新建 CI 模型类
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             {(topo.classes || []).map((cls) => {
               const lm = LAYER_META[cls.layer] || LAYER_META.infra;
+              const ownFields = cls.schema || [];
+              const effFields = cls.effectiveSchema || ownFields;
               return (
-                <div key={cls.id} className="panel p-4 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-slate-900">{cls.code}</span>
-                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${lm.pill}`}>{lm.label}</span>
+                <div key={cls.id} className="panel p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-slate-900">{cls.code}</span>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded border ${lm.pill}`}>{lm.label}</span>
+                    </div>
+                    <div className="text-sm font-semibold text-slate-900">{cls.name}</div>
+                    <div className="text-[11px] font-mono text-slate-400 truncate" title={cls.path}>路径：{cls.path}</div>
+                    <div className="flex flex-wrap gap-1">
+                      {(cls.traits || []).map((tr) => (
+                        <span key={tr} className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
+                          +{tr}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="pt-2 border-t border-slate-100 space-y-1">
+                      <div className="text-[10px] font-semibold text-slate-500">
+                        模型字段（自有 {ownFields.length} / 含继承共 {effFields.length} 项）
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {effFields.length === 0 ? (
+                          <span className="text-[10px] text-slate-400">暂无自定义字段</span>
+                        ) : (
+                          effFields.map((f) => (
+                            <span
+                              key={f.key}
+                              className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                                f.inheritedFrom
+                                  ? 'bg-slate-50 border-slate-200 text-slate-500'
+                                  : 'bg-blue-50/70 border-blue-200 text-brand font-medium'
+                              }`}
+                              title={f.inheritedFrom ? `继承自 ${f.inheritedFrom}` : `自有字段 (${f.key})`}
+                            >
+                              {f.label}{f.required ? '*' : ''}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-sm font-semibold text-slate-900">{cls.name}</div>
-                  <div className="text-[11px] font-mono text-slate-400">路径：{cls.path}</div>
-                  <div className="flex flex-wrap gap-1 pt-1">
-                    {(cls.traits || []).map((tr) => (
-                      <span key={tr} className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
-                        +{tr}
-                      </span>
-                    ))}
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
+                    <button onClick={() => openClassEditor(cls)} className="text-brand hover:underline font-medium inline-flex items-center gap-1">
+                      <Settings2 className="w-3.5 h-3.5" /> 配置字段
+                    </button>
+                    {cls.code !== 'CI_ROOT' && (
+                      <button onClick={() => openNewCiModal(cls.id)} className="text-slate-500 hover:text-slate-900">
+                        + 建此类型 CI
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -784,61 +970,304 @@ export default function CmdbPage({ lookups, initialFocusCiId = null, onNavigate 
         </div>
       )}
 
-      {/* MODAL: CREATE CI */}
-      {showCreateCi && (
-        <div className="fixed inset-0 z-40 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-lg p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">新建 CMDB 配置项 (CI)</h3>
-              <button onClick={() => setShowCreateCi(false)}><X className="w-4 h-4 text-slate-400" /></button>
+      {/* MODAL: CREATE / EDIT CI (WITH DYNAMIC CLASS SCHEMA FIELDS!) */}
+      {showCreateCi && (() => {
+        const selectedCls = (topo.classes || []).find((c) => String(c.id) === String(ciForm.class_id));
+        const dynamicFields = selectedCls?.effectiveSchema || selectedCls?.schema || [];
+        return (
+          <div className="fixed inset-0 z-40 bg-slate-900/40 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {editingCiId ? `编辑配置项：${ciForm.ci_code}` : '新建 CMDB 配置项 (CI)'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">选择模型类后将自动加载该类与父类的全部动态扩展属性字段</p>
+                </div>
+                <button onClick={() => setShowCreateCi(false)}><X className="w-4 h-4 text-slate-400" /></button>
+              </div>
+              <form onSubmit={handleSaveCi} className="p-5 overflow-y-auto space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">CI 编码 *</label>
+                    <input required disabled={Boolean(editingCiId)} placeholder="如 APP-BILLING-01" value={ciForm.ci_code} onChange={(e) => setCiForm({ ...ciForm, ci_code: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono disabled:bg-slate-50" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">配置项名称 *</label>
+                    <input required placeholder="如 账务计费引擎" value={ciForm.name} onChange={(e) => setCiForm({ ...ciForm, name: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">所属模型类 *</label>
+                    <NiceSelect
+                      value={ciForm.class_id}
+                      onChange={(v) => setCiForm({ ...ciForm, class_id: v })}
+                      placeholder="选择配置项类"
+                      options={(topo.classes || []).filter((c) => c.code !== 'CI_ROOT').map((c) => ({ value: String(c.id), label: `${c.name} (${LAYER_META[c.layer]?.label || c.layer})` }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">环境层级 / 状态</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <NiceSelect
+                        value={ciForm.env_tier}
+                        onChange={(v) => setCiForm({ ...ciForm, env_tier: v })}
+                        placeholder=""
+                        options={[{ value: 'prod', label: 'PROD' }, { value: 'staging', label: 'STAGING' }, { value: 'dev', label: 'DEV' }]}
+                      />
+                      <NiceSelect
+                        value={ciForm.lifecycle_status}
+                        onChange={(v) => setCiForm({ ...ciForm, lifecycle_status: v })}
+                        placeholder=""
+                        options={[{ value: 'active', label: '运行中' }, { value: 'maintenance', label: '维护中' }, { value: 'retired', label: '已下线' }]}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">IP / 端点地址</label>
+                    <input placeholder="10.20.x.x" value={ciForm.ip_address} onChange={(e) => setCiForm({ ...ciForm, ip_address: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">当前版本</label>
+                    <input placeholder="v1.0.0" value={ciForm.version} onChange={(e) => setCiForm({ ...ciForm, version: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">所在区域</label>
+                    <input value={ciForm.region} onChange={(e) => setCiForm({ ...ciForm, region: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">责任支持组</label>
+                    <NiceSelect
+                      value={ciForm.owner_group_id}
+                      onChange={(v) => setCiForm({ ...ciForm, owner_group_id: v })}
+                      placeholder="选择责任支持组"
+                      options={(lookups?.supportGroups || []).map((g) => ({ value: String(g.id), label: g.name }))}
+                    />
+                  </div>
+                </div>
+
+                {/* Dynamic Class-Specific + Inherited Attributes Section */}
+                {dynamicFields.length > 0 && (
+                  <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800">
+                        「{selectedCls?.name}」动态属性字段（含继承共 {dynamicFields.length} 项）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => { setShowCreateCi(false); openClassEditor(selectedCls); }}
+                        className="text-[11px] text-brand hover:underline"
+                      >
+                        自定义该类字段 →
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                      {dynamicFields.map((f) => (
+                        <div key={f.key}>
+                          <label className="block text-[11px] text-slate-600 mb-1">
+                            {f.label}
+                            {f.required && <span className="text-rose-500 ml-0.5">*</span>}
+                            {f.inheritedFrom && <span className="ml-1 text-[10px] text-slate-400">({f.inheritedFrom}继承)</span>}
+                          </label>
+                          {f.type === 'select' ? (
+                            <NiceSelect
+                              value={String(ciForm.attributes?.[f.key] ?? '')}
+                              onChange={(v) => setCiForm({ ...ciForm, attributes: { ...ciForm.attributes, [f.key]: v } })}
+                              placeholder={`请选择${f.label}`}
+                              options={f.options || []}
+                            />
+                          ) : (
+                            <input
+                              type={f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text'}
+                              required={Boolean(f.required)}
+                              placeholder={f.placeholder || ''}
+                              value={ciForm.attributes?.[f.key] ?? ''}
+                              onChange={(e) => setCiForm({ ...ciForm, attributes: { ...ciForm.attributes, [f.key]: e.target.value } })}
+                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md bg-white"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button type="button" onClick={() => setShowCreateCi(false)} className="px-3 py-1.5 text-slate-600 rounded-md hover:bg-slate-100">取消</button>
+                  <button type="submit" className="px-4 py-1.5 font-medium rounded-md btn-brand">
+                    {editingCiId ? '保存修改' : '创建配置项'}
+                  </button>
+                </div>
+              </form>
             </div>
-            <form onSubmit={handleCreateCi} className="grid grid-cols-2 gap-3 text-xs">
+          </div>
+        );
+      })()}
+
+      {/* MODAL: CREATE / EDIT CMDB CLASS & CUSTOM FIELD SCHEMA */}
+      {editingClass && (
+        <div className="fixed inset-0 z-40 bg-slate-900/45 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[90vh] flex flex-col">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">CI 编码 *</label>
-                <input required placeholder="如 APP-BILLING-01" value={ciForm.ci_code} onChange={(e) => setCiForm({ ...ciForm, ci_code: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {editingClass.id ? `编辑 CMDB 模型类与字段：${editingClass.name} (${editingClass.code})` : '新建 CMDB 模型类'}
+                </h3>
+                <p className="text-[11px] text-slate-500">支持单继承父类字段，并可自由增删当前类的动态属性字段与下拉枚举</p>
               </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">配置项名称 *</label>
-                <input required placeholder="如 账务计费引擎" value={ciForm.name} onChange={(e) => setCiForm({ ...ciForm, name: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md" />
+              <button onClick={() => setEditingClass(null)}><X className="w-4 h-4 text-slate-400" /></button>
+            </div>
+            <form onSubmit={handleSaveClass} className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">类编码 *</label>
+                  <input required disabled={Boolean(editingClass.id)} placeholder="如 LOAD_BALANCER" value={editingClass.code} onChange={(e) => setEditingClass({ ...editingClass, code: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono disabled:bg-slate-50" />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">类名称 *</label>
+                  <input required placeholder="如 负载均衡器" value={editingClass.name} onChange={(e) => setEditingClass({ ...editingClass, name: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md" />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">架构层级</label>
+                  <NiceSelect
+                    value={editingClass.layer}
+                    onChange={(v) => setEditingClass({ ...editingClass, layer: v })}
+                    placeholder=""
+                    options={Object.entries(LAYER_META).map(([k, m]) => ({ value: k, label: m.label }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">继承父类</label>
+                  <NiceSelect
+                    value={editingClass.parent_id}
+                    onChange={(v) => setEditingClass({ ...editingClass, parent_id: v })}
+                    placeholder="无（根类）"
+                    options={(topo.classes || []).filter((c) => c.id !== editingClass.id).map((c) => ({ value: String(c.id), label: `${c.name} (${c.code})` }))}
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">所属类 *</label>
-                <NiceSelect
-                  value={ciForm.class_id}
-                  onChange={(v) => setCiForm({ ...ciForm, class_id: v })}
-                  placeholder="选择配置项类"
-                  options={(topo.classes || []).filter((c) => c.code !== 'CI_ROOT').map((c) => ({ value: String(c.id), label: `${c.name} (${LAYER_META[c.layer]?.label || c.layer})` }))}
-                />
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">图标</label>
+                  <NiceSelect
+                    value={editingClass.icon}
+                    onChange={(v) => setEditingClass({ ...editingClass, icon: v })}
+                    placeholder=""
+                    options={Object.keys(ICON_MAP).map((k) => ({ value: k, label: k }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Traits 能力标签（逗号分隔）</label>
+                  <input value={editingClass.traitsText} onChange={(e) => setEditingClass({ ...editingClass, traitsText: e.target.value })} placeholder="Monitorable, HighAvailability" className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono" />
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">环境层级</label>
-                <NiceSelect
-                  value={ciForm.env_tier}
-                  onChange={(v) => setCiForm({ ...ciForm, env_tier: v })}
-                  placeholder=""
-                  options={[{ value: 'prod', label: '生产环境 (PROD)' }, { value: 'staging', label: '预发环境 (STAGING)' }, { value: 'dev', label: '开发测试 (DEV)' }]}
-                />
+
+              {/* Dynamic Field Schema Editor */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-800">当前类自定义属性字段 ({editingClass.schema.length})</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingClass({
+                        ...editingClass,
+                        schema: [...editingClass.schema, { key: `attr_${editingClass.schema.length + 1}`, label: '', type: 'text', required: false, optionsText: '', placeholder: '' }],
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-brand hover:text-brand font-medium inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 新增字段
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {editingClass.schema.length === 0 ? (
+                    <div className="p-5 text-center text-slate-400 border border-dashed border-slate-200 rounded-lg">
+                      暂无自有字段，点击右上角「新增字段」即可为该类扩展属性
+                    </div>
+                  ) : (
+                    editingClass.schema.map((f, idx) => (
+                      <div key={idx} className="p-3 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-12 gap-2 items-center">
+                        <input
+                          placeholder="字段 Key (英文)"
+                          value={f.key}
+                          onChange={(e) => {
+                            const next = [...editingClass.schema];
+                            next[idx] = { ...f, key: e.target.value };
+                            setEditingClass({ ...editingClass, schema: next });
+                          }}
+                          className="col-span-3 px-2 py-1.5 border border-slate-200 rounded bg-white font-mono"
+                        />
+                        <input
+                          placeholder="中文显示名称"
+                          value={f.label}
+                          onChange={(e) => {
+                            const next = [...editingClass.schema];
+                            next[idx] = { ...f, label: e.target.value };
+                            setEditingClass({ ...editingClass, schema: next });
+                          }}
+                          className="col-span-3 px-2 py-1.5 border border-slate-200 rounded bg-white"
+                        />
+                        <div className="col-span-2">
+                          <NiceSelect
+                            size="xs"
+                            value={f.type}
+                            onChange={(v) => {
+                              const next = [...editingClass.schema];
+                              next[idx] = { ...f, type: v };
+                              setEditingClass({ ...editingClass, schema: next });
+                            }}
+                            placeholder=""
+                            options={[
+                              { value: 'text', label: '文本' },
+                              { value: 'number', label: '数字' },
+                              { value: 'select', label: '下拉选择' },
+                              { value: 'date', label: '日期' },
+                            ]}
+                          />
+                        </div>
+                        <label className="col-span-2 flex items-center gap-1 text-[11px] text-slate-600 justify-center">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(f.required)}
+                            onChange={(e) => {
+                              const next = [...editingClass.schema];
+                              next[idx] = { ...f, required: e.target.checked };
+                              setEditingClass({ ...editingClass, schema: next });
+                            }}
+                          />
+                          必填
+                        </label>
+                        <div className="col-span-2 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setEditingClass({ ...editingClass, schema: editingClass.schema.filter((_, i) => i !== idx) })}
+                            className="p-1 text-slate-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {f.type === 'select' && (
+                          <input
+                            placeholder="下拉选项（逗号分隔，如：主从同步, MGR 集群, 单节点）"
+                            value={f.optionsText || ''}
+                            onChange={(e) => {
+                              const next = [...editingClass.schema];
+                              next[idx] = { ...f, optionsText: e.target.value };
+                              setEditingClass({ ...editingClass, schema: next });
+                            }}
+                            className="col-span-12 px-2 py-1.5 border border-slate-200 rounded bg-white"
+                          />
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">IP 地址</label>
-                <input placeholder="10.20.x.x" value={ciForm.ip_address} onChange={(e) => setCiForm({ ...ciForm, ip_address: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono" />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">当前版本</label>
-                <input placeholder="v1.0.0" value={ciForm.version} onChange={(e) => setCiForm({ ...ciForm, version: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono" />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-[11px] text-slate-500 mb-1">责任支持组</label>
-                <NiceSelect
-                  value={ciForm.owner_group_id}
-                  onChange={(v) => setCiForm({ ...ciForm, owner_group_id: v })}
-                  placeholder="选择责任支持组"
-                  options={(lookups?.supportGroups || []).map((g) => ({ value: String(g.id), label: g.name }))}
-                />
-              </div>
-              <div className="col-span-2 flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button type="button" onClick={() => setShowCreateCi(false)} className="px-3 py-1.5 text-slate-600 rounded-md hover:bg-slate-100">取消</button>
-                <button type="submit" className="px-4 py-1.5 font-medium rounded-md btn-brand">创建配置项</button>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button type="button" onClick={() => setEditingClass(null)} className="px-3.5 py-1.5 text-slate-600 rounded-md hover:bg-slate-100">取消</button>
+                <button type="submit" className="px-4 py-1.5 font-medium rounded-md btn-brand">保存类模型与字段</button>
               </div>
             </form>
           </div>

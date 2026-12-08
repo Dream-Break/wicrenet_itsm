@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Sparkles, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Sparkles, Plus, Trash2, X, GitBranch, ArrowRight } from 'lucide-react';
 import { apiFetch } from '../api';
 import { NiceSelect } from './UiBits';
 
@@ -14,12 +14,20 @@ export default function CatalogOfferingEditor({
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiMsg, setAiMsg] = useState('');
+  const [workflows, setWorkflows] = useState([]);
+
+  useEffect(() => {
+    apiFetch('/api/workflows/definitions')
+      .then((r) => setWorkflows(r.definitions || []))
+      .catch(() => {});
+  }, []);
 
   const [form, setForm] = useState(() => ({
     code: offering?.code || `SR-${Date.now().toString(36).slice(-4).toUpperCase()}`,
     name: offering?.name || '',
     catalog_category_id: String(offering?.catalog_category_id || categories[0]?.id || ''),
     default_support_group_id: String(offering?.default_support_group_id || supportGroups[0]?.id || ''),
+    workflow_definition_id: offering?.workflow_definition_id ? String(offering.workflow_definition_id) : '',
     estimated_delivery_hours: offering?.estimated_delivery_hours || 16,
     short_desc: offering?.short_desc || '',
     description: offering?.description || '',
@@ -81,6 +89,7 @@ export default function CatalogOfferingEditor({
         ...form,
         catalog_category_id: Number(form.catalog_category_id),
         default_support_group_id: form.default_support_group_id ? Number(form.default_support_group_id) : null,
+        workflow_definition_id: form.workflow_definition_id ? Number(form.workflow_definition_id) : null,
         estimated_delivery_hours: Number(form.estimated_delivery_hours || 24),
       };
       if (isEdit) {
@@ -227,10 +236,57 @@ export default function CatalogOfferingEditor({
             </div>
           </div>
 
-          {/* 2. Approval Flow */}
+          {/* 2. Unified DAG Workflow Engine Binding (Primary) */}
+          <div className="space-y-2.5 pt-3 border-t border-slate-100">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <GitBranch className="w-3.5 h-3.5 text-brand" /> 2. 驱动流程引擎（推荐绑定 DAG 可视化流程）
+              </span>
+              {form.workflow_definition_id && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
+                  已切换为 DAG 引擎驱动
+                </span>
+              )}
+            </div>
+            <NiceSelect
+              value={form.workflow_definition_id}
+              onChange={(v) => setForm({ ...form, workflow_definition_id: v })}
+              placeholder="不使用 DAG 引擎（沿用下方传统线性审批与任务）"
+              options={workflows.map((w) => ({
+                value: String(w.id),
+                label: `[${w.module_type}] ${w.name} (v${w.version})`,
+              }))}
+            />
+            {form.workflow_definition_id && (() => {
+              const boundWf = workflows.find((w) => String(w.id) === String(form.workflow_definition_id));
+              const wfNodes = boundWf?.dag?.nodes || [];
+              return boundWf ? (
+                <div className="p-3 rounded-lg bg-blue-50/50 border border-blue-200/80 space-y-2 text-xs">
+                  <div className="text-[11px] text-slate-600">
+                    提交服务请求后将自动拉起 <strong>{boundWf.name}</strong> 实例，审批与履约任务均由该 DAG 流程实时编排推进（可在「流程引擎」页面拖拽修改节点）：
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {wfNodes.map((n, i) => (
+                      <React.Fragment key={n.id}>
+                        <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-[11px] font-medium text-slate-800">
+                          {n.label}
+                        </span>
+                        {i < wfNodes.length - 1 && <ArrowRight className="w-3 h-3 text-slate-400" />}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                </div>
+              ) : null;
+            })()}
+          </div>
+
+          {/* Legacy Linear Approval & Task Editors (Only shown when no DAG workflow is bound) */}
+          {!form.workflow_definition_id && (
+            <>
+          {/* 2b. Approval Flow */}
           <div className="space-y-2 pt-3 border-t border-slate-100">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-800">2. 多级审批流程 ({form.approval_flow.length} 级，留空则免审批)</span>
+              <span className="text-xs font-semibold text-slate-800">传统线性多级审批 ({form.approval_flow.length} 级，留空则免审批)</span>
               <button
                 type="button"
                 onClick={() => setForm({ ...form, approval_flow: [...form.approval_flow, { step_order: form.approval_flow.length + 1, step_name: `第 ${form.approval_flow.length + 1} 级审批`, approver_type: 'direct_manager', mode: 'serial' }] })}
@@ -359,6 +415,8 @@ export default function CatalogOfferingEditor({
               ))}
             </div>
           </div>
+            </>
+          )}
         </div>
 
         <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between shrink-0 bg-slate-50/70">

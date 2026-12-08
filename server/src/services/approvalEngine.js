@@ -210,6 +210,60 @@ async function processApprovalDecision(approvalId, { action, comment = '', sourc
     return { entityType: 'change', requestId: approval.entity_id, finalStatus: nextChangeStatus };
   }
 
+  // Handle DAG-Workflow-Driven Service Request Approval!
+  if (approval.wf_instance_id && approval.wf_node_id) {
+    const { completeWaitingNode } = require('./workflowEngine');
+    const ts = nowIso();
+    const sr = queryOne('SELECT * FROM service_requests WHERE id = ?', approval.entity_id);
+    if (!sr) throw new Error('关联服务请求不存在');
+    const decidedStatus = action === 'reject' ? 'rejected' : 'approved';
+    execute(
+      `UPDATE approvals SET status = ?, comment = ?, source_channel = ?, decided_at = ? WHERE id = ?`,
+      decidedStatus, comment, sourceChannel, ts, approval.id
+    );
+    execute(
+      `INSERT INTO work_logs (tenant_id, entity_type, entity_id, log_type, content, author_id, author_name, is_public, created_at)
+       VALUES (?, 'service_request', ?, 'status_change', ?, ?, ?, 1, ?)`,
+      sr.tenant_id, sr.id,
+      `DAG 审批节点「${approval.step_name}」${decidedStatus === 'approved' ? '已同意' : '已驳回'}${comment ? `（意见：${comment}）` : ''}。`,
+      actor?.id || null, actor?.full_name || '审批人', ts
+    );
+
+    if (decidedStatus === 'rejected') {
+      execute(`UPDATE approvals SET status = 'skipped' WHERE wf_instance_id = ? AND wf_node_id = ? AND status = 'pending'`, approval.wf_instance_id, approval.wf_node_id);
+      execute(`UPDATE service_requests SET status = 'rejected', approval_status = 'rejected', updated_at = ? WHERE id = ?`, ts, sr.id);
+      await completeWaitingNode(approval.wf_instance_id, approval.wf_node_id, 'reject', actor);
+      await dispatchEventNotification({
+        eventCode: 'request.rejected',
+        recipientUserIds: [sr.requester_id],
+        vars: { ticket_no: sr.ticket_no, title: sr.title, actor: actor?.full_name || '审批人', comment: comment || '无' },
+        entityType: 'service_request',
+        entityId: sr.id,
+        tenantId: sr.tenant_id,
+      });
+      return { requestId: sr.id, status: 'rejected', finalStatus: 'rejected' };
+    }
+
+    const siblings = queryAll(
+      `SELECT * FROM approvals WHERE wf_instance_id = ? AND wf_node_id = ?`,
+      approval.wf_instance_id, approval.wf_node_id
+    );
+    const isAllMode = approval.mode === 'all';
+    const nodeSatisfied = isAllMode ? siblings.every((s) => s.status === 'approved') : true;
+    if (nodeSatisfied) {
+      if (!isAllMode) {
+        execute(
+          `UPDATE approvals SET status = 'skipped' WHERE wf_instance_id = ? AND wf_node_id = ? AND status = 'pending' AND id != ?`,
+          approval.wf_instance_id, approval.wf_node_id, approval.id
+        );
+      }
+      await completeWaitingNode(approval.wf_instance_id, approval.wf_node_id, 'approve', actor);
+    }
+    const latestSr = queryOne('SELECT status FROM service_requests WHERE id = ?', sr.id);
+    const status = latestSr?.status === 'pending_approval' ? 'moved_to_next_step' : 'approved_and_fulfilling';
+    return { requestId: sr.id, status, finalStatus: latestSr?.status || 'in_fulfillment' };
+  }
+
   const approverUser = actor || queryOne('SELECT id, full_name FROM users WHERE id = ?', approval.approver_id);
   const reqRow = queryOne('SELECT * FROM service_requests WHERE id = ?', approval.entity_id);
   if (!reqRow) {

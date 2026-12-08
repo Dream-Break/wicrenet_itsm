@@ -7,6 +7,7 @@ const {
   wouldCreateCycle,
   computeImpactAnalysis,
   getFullTopology,
+  buildClassesWithInheritance,
 } = require('../services/cmdbEngine');
 
 const router = express.Router();
@@ -18,12 +19,7 @@ router.get('/topology', requireAuth, (req, res) => {
 
 router.get('/classes', requireAuth, (req, res) => {
   const tenantId = req.user.tenant_id || 'default';
-  const rows = queryAll('SELECT * FROM cmdb_classes WHERE tenant_id = ? ORDER BY path ASC', tenantId).map((c) => ({
-    ...c,
-    traits: parseJson(c.traits_json, []),
-    schema: parseJson(c.schema_json, []),
-  }));
-  res.json({ classes: rows });
+  res.json({ classes: buildClassesWithInheritance(tenantId) });
 });
 
 router.post('/classes', requireAuth, (req, res) => {
@@ -34,21 +30,58 @@ router.post('/classes', requireAuth, (req, res) => {
   const parent = b.parent_id ? queryOne('SELECT * FROM cmdb_classes WHERE id = ?', Number(b.parent_id)) : null;
   const p = parent ? `${parent.path}/${code}` : `/${code}`;
   const ts = nowIso();
-  const r = execute(
-    `INSERT INTO cmdb_classes (tenant_id, code, name, layer, parent_id, path, icon, traits_json, description, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    req.user.tenant_id || 'default',
-    code,
-    String(b.name).trim(),
-    b.layer || parent?.layer || 'application',
-    parent?.id || null,
-    p,
-    b.icon || 'Server',
-    JSON.stringify(Array.isArray(b.traits) ? b.traits : []),
-    String(b.description || ''),
-    ts
+  try {
+    const r = execute(
+      `INSERT INTO cmdb_classes (tenant_id, code, name, layer, parent_id, path, icon, traits_json, schema_json, description, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      req.user.tenant_id || 'default',
+      code,
+      String(b.name).trim(),
+      b.layer || parent?.layer || 'application',
+      parent?.id || null,
+      p,
+      b.icon || 'Server',
+      JSON.stringify(Array.isArray(b.traits) ? b.traits : []),
+      JSON.stringify(Array.isArray(b.schema) ? b.schema : []),
+      String(b.description || ''),
+      ts
+    );
+    recordAudit({ req, action: 'cmdb.class_create', entityType: 'cmdb_class', entityId: Number(r.lastInsertRowid), summary: `新建 CMDB 模型类 ${code} (${b.name})` });
+    res.status(201).json({ id: Number(r.lastInsertRowid), code });
+  } catch (err) {
+    res.status(400).json({ error: `创建模型类失败（可能编码重复）: ${err.message}` });
+  }
+});
+
+router.patch('/classes/:id', requireAuth, (req, res) => {
+  if (!hasPermission(req.user, 'console:access')) return res.status(403).json({ error: '无权限' });
+  const id = Number(req.params.id);
+  const cur = queryOne('SELECT * FROM cmdb_classes WHERE id = ?', id);
+  if (!cur) return res.status(404).json({ error: '配置项类不存在' });
+  const b = req.body || {};
+  execute(
+    `UPDATE cmdb_classes SET name = ?, layer = ?, icon = ?, traits_json = ?, schema_json = ?, description = ? WHERE id = ?`,
+    b.name !== undefined ? String(b.name).trim() : cur.name,
+    b.layer ?? cur.layer,
+    b.icon ?? cur.icon,
+    b.traits !== undefined ? JSON.stringify(Array.isArray(b.traits) ? b.traits : []) : cur.traits_json,
+    b.schema !== undefined ? JSON.stringify(Array.isArray(b.schema) ? b.schema : []) : cur.schema_json,
+    b.description !== undefined ? String(b.description) : cur.description,
+    id
   );
-  res.status(201).json({ id: Number(r.lastInsertRowid) });
+  recordAudit({ req, action: 'cmdb.class_update', entityType: 'cmdb_class', entityId: id, summary: `更新 CMDB 模型类 ${cur.code} 字段模型` });
+  res.json({ ok: true });
+});
+
+router.delete('/classes/:id', requireAuth, (req, res) => {
+  if (!hasPermission(req.user, 'admin:manage')) return res.status(403).json({ error: '仅管理员可删除模型类' });
+  const id = Number(req.params.id);
+  const ciCnt = Number(queryOne('SELECT COUNT(*) AS c FROM cmdb_cis WHERE class_id = ?', id)?.c || 0);
+  if (ciCnt > 0) return res.status(400).json({ error: `该类下仍有 ${ciCnt} 个配置项，请先迁移或删除后再删除类` });
+  const childCnt = Number(queryOne('SELECT COUNT(*) AS c FROM cmdb_classes WHERE parent_id = ?', id)?.c || 0);
+  if (childCnt > 0) return res.status(400).json({ error: '该类存在子类，无法直接删除' });
+  execute('DELETE FROM cmdb_classes WHERE id = ?', id);
+  res.json({ ok: true });
 });
 
 router.get('/cis', requireAuth, (req, res) => {
@@ -83,8 +116,15 @@ router.post('/cis', requireAuth, (req, res) => {
   if (!hasPermission(req.user, 'console:access')) return res.status(403).json({ error: '无权限' });
   const b = req.body || {};
   if (!b.ci_code || !b.name || !b.class_id) return res.status(400).json({ error: '请填写 CI 编码、名称与所属类' });
-  const cls = queryOne('SELECT * FROM cmdb_classes WHERE id = ?', Number(b.class_id));
+  const clsList = buildClassesWithInheritance(req.user.tenant_id || 'default');
+  const cls = clsList.find((c) => Number(c.id) === Number(b.class_id));
   if (!cls) return res.status(400).json({ error: '所选配置项类不存在' });
+  const attrs = b.attributes && typeof b.attributes === 'object' ? b.attributes : {};
+  for (const field of cls.effectiveSchema || []) {
+    if (field.required && (attrs[field.key] === undefined || attrs[field.key] === null || String(attrs[field.key]).trim() === '')) {
+      return res.status(400).json({ error: `请填写「${cls.name}」必填属性：${field.label}` });
+    }
+  }
   const code = String(b.ci_code).trim().toUpperCase();
   const ts = nowIso();
   try {
@@ -167,8 +207,8 @@ router.patch('/cis/:id', requireAuth, (req, res) => {
     entityType: 'cmdb_ci',
     entityId: id,
     entityNo: cur.ci_code,
-    before: cur,
-    after: next,
+    before: { ...cur, attributes: parseJson(cur.attributes_json, {}) },
+    after: { ...next, attributes: parseJson(next.attributes_json, {}) },
     fieldLabels: {
       name: '名称',
       env_tier: '环境层级',
@@ -176,6 +216,7 @@ router.patch('/cis/:id', requireAuth, (req, res) => {
       region: '区域',
       ip_address: 'IP 地址',
       version: '版本',
+      attributes: '自定义配置属性',
     },
     user: req.user,
   });

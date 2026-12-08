@@ -757,6 +757,12 @@ function initSchema() {
   safeAddColumn(db, 'tasks', 'actual_minutes INTEGER DEFAULT 0');
   safeAddColumn(db, 'sla_policies', 'calendar_id INTEGER');
   safeAddColumn(db, 'incidents', 'ci_id INTEGER');
+  safeAddColumn(db, 'service_offerings', 'workflow_definition_id INTEGER');
+  safeAddColumn(db, 'service_requests', 'workflow_instance_id INTEGER');
+  safeAddColumn(db, 'approvals', 'wf_instance_id INTEGER');
+  safeAddColumn(db, 'approvals', "wf_node_id TEXT DEFAULT ''");
+  safeAddColumn(db, 'tasks', 'wf_instance_id INTEGER');
+  safeAddColumn(db, 'tasks', "wf_node_id TEXT DEFAULT ''");
 }
 
 function nextTicketNo(prefix) {

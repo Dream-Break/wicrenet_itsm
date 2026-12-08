@@ -1,7 +1,11 @@
 const vm = require('node:vm');
+const crypto = require('node:crypto');
+const { CONSOLE_ORIGIN } = require('../config');
 const { queryOne, queryAll, execute, parseJson, nowIso } = require('../db');
 const { nextTicketNo } = require('../db/schema');
 const { getActiveLlmModel, callChatWithTools } = require('./llmClient');
+const { calculateRequestSla } = require('./slaEngine');
+const { dispatchEventNotification } = require('./notificationService');
 
 function evalConditionExpr(expr, ctx = {}) {
   if (!expr || !String(expr).trim()) return true;
@@ -12,6 +16,32 @@ function evalConditionExpr(expr, ctx = {}) {
   } catch {
     return false;
   }
+}
+
+function resolveNodeApprovers(nodeConfig = {}, srRow = null, tenantId = 'default') {
+  const type = nodeConfig.approver_type || 'direct_manager';
+  const requester = srRow?.requester_id ? queryOne('SELECT * FROM users WHERE id = ?', srRow.requester_id) : null;
+
+  if (type === 'direct_manager' && requester?.manager_id) {
+    return [Number(requester.manager_id)];
+  }
+  if (type === 'support_group_lead' && nodeConfig.support_group_code) {
+    const sg = queryOne('SELECT lead_user_id FROM support_groups WHERE tenant_id = ? AND code = ?', tenantId, nodeConfig.support_group_code);
+    if (sg?.lead_user_id) return [Number(sg.lead_user_id)];
+  }
+  if (type === 'approval_group' && nodeConfig.support_group_code) {
+    const sg = queryOne('SELECT id, lead_user_id FROM support_groups WHERE tenant_id = ? AND code = ?', tenantId, nodeConfig.support_group_code);
+    if (sg) {
+      const members = queryAll('SELECT user_id FROM support_group_members WHERE support_group_id = ?', sg.id).map((m) => Number(m.user_id));
+      if (members.length > 0) return members;
+      if (sg.lead_user_id) return [Number(sg.lead_user_id)];
+    }
+  }
+  if (type === 'specific_user' && nodeConfig.user_id) {
+    return [Number(nodeConfig.user_id)];
+  }
+  const fallback = queryOne("SELECT id FROM users WHERE username IN ('lead','admin') ORDER BY id ASC LIMIT 1");
+  return fallback ? [Number(fallback.id)] : [];
 }
 
 async function runWebhookNode(node, context) {
@@ -34,9 +64,6 @@ async function runWebhookNode(node, context) {
   }
 }
 
-/**
- * Starts and advances a DAG workflow instance until it hits an approval/manual gate or reaches END.
- */
 async function startWorkflowInstance({
   definitionId,
   entityType = 'custom',
@@ -50,7 +77,6 @@ async function startWorkflowInstance({
   if (!def) throw new Error('流程定义不存在');
   const dag = parseJson(def.dag_json, { nodes: [], edges: [], variables: [] });
   const nodes = dag.nodes || [];
-  const edges = dag.edges || [];
   const startNode = nodes.find((n) => n.type === 'start') || nodes[0];
   if (!startNode) throw new Error('流程定义缺少开始节点');
 
@@ -96,16 +122,18 @@ async function advanceInstance(instanceId, queueNodeIds = [], user = null) {
   const waiting = new Set(parseJson(inst.current_node_ids_json, []));
   const context = parseJson(inst.context_json, {});
 
+  const isRealSr = inst.entity_type === 'service_request' && Boolean(inst.entity_id);
   const queue = [...queueNodeIds];
   let safety = 0;
 
-  while (queue.length > 0 && safety < 40) {
+  while (queue.length > 0 && safety < 50) {
     safety += 1;
     const nodeId = queue.shift();
     const node = nodeMap.get(nodeId);
     if (!node || completed.has(nodeId)) continue;
 
     const t0 = Date.now();
+    const ts = nowIso();
     const outEdges = edges.filter((e) => e.source === nodeId);
 
     if (node.type === 'start' || node.type === 'parallel_split') {
@@ -115,7 +143,7 @@ async function advanceInstance(instanceId, queueNodeIds = [], user = null) {
         `INSERT INTO wf_step_logs (instance_id, node_id, node_type, node_label, status, actor_name, output_json, duration_ms, created_at)
          VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
         inst.id, node.id, node.type, node.label || node.type, user?.full_name || '系统',
-        JSON.stringify({ next: outEdges.map((e) => e.target) }), Date.now() - t0, nowIso()
+        JSON.stringify({ next: outEdges.map((e) => e.target) }), Date.now() - t0, ts
       );
       for (const e of outEdges) queue.push(e.target);
     } else if (node.type === 'parallel_join') {
@@ -130,7 +158,7 @@ async function advanceInstance(instanceId, queueNodeIds = [], user = null) {
       execute(
         `INSERT INTO wf_step_logs (instance_id, node_id, node_type, node_label, status, actor_name, output_json, duration_ms, created_at)
          VALUES (?, ?, ?, ?, 'completed', '系统', '{"joined":true}', ?, ?)`,
-        inst.id, node.id, node.type, node.label || '并行汇聚', Date.now() - t0, nowIso()
+        inst.id, node.id, node.type, node.label || '并行汇聚', Date.now() - t0, ts
       );
       for (const e of outEdges) queue.push(e.target);
     } else if (node.type === 'condition') {
@@ -147,7 +175,7 @@ async function advanceInstance(instanceId, queueNodeIds = [], user = null) {
          VALUES (?, ?, ?, ?, 'completed', '规则引擎', ?, ?, ?)`,
         inst.id, node.id, node.type, node.label || '条件分支',
         JSON.stringify({ expression: node.config?.expression || '', result: passed, next: nextTargets }),
-        Date.now() - t0, nowIso()
+        Date.now() - t0, ts
       );
       for (const tgt of nextTargets) queue.push(tgt);
     } else if (node.type === 'webhook') {
@@ -158,30 +186,115 @@ async function advanceInstance(instanceId, queueNodeIds = [], user = null) {
         `INSERT INTO wf_step_logs (instance_id, node_id, node_type, node_label, status, actor_name, output_json, duration_ms, created_at)
          VALUES (?, ?, ?, ?, ?, 'Webhook 连接器', ?, ?, ?)`,
         inst.id, node.id, node.type, node.label || 'Webhook',
-        whRes.ok ? 'completed' : 'failed', JSON.stringify(whRes), Date.now() - t0, nowIso()
+        whRes.ok ? 'completed' : 'failed', JSON.stringify(whRes), Date.now() - t0, ts
       );
+      if (isRealSr) {
+        execute(
+          `INSERT INTO work_logs (tenant_id, entity_type, entity_id, log_type, content, author_name, is_public, created_at)
+           VALUES (?, 'service_request', ?, 'system_event', ?, 'DAG 流程引擎', 1, ?)`,
+          inst.tenant_id, inst.entity_id, `流程节点「${node.label}」执行完成（${whRes.note || whRes.status || 'OK'}）。`, ts
+        );
+      }
       for (const e of outEdges) queue.push(e.target);
     } else if (node.type === 'ai_agent') {
       completed.add(nodeId);
       waiting.delete(nodeId);
-      const summary = `AI 节点已完成分析（${node.config?.prompt || '智能研判'}），上下文变量：${JSON.stringify(context)}`;
+      const summary = `AI 节点已完成分析（${node.config?.prompt || '智能研判'}），上下文：${JSON.stringify(context).slice(0, 160)}`;
       context.ai_summary = summary;
       execute(
         `INSERT INTO wf_step_logs (instance_id, node_id, node_type, node_label, status, actor_name, output_json, duration_ms, created_at)
          VALUES (?, ?, ?, ?, 'completed', 'AI Agent', ?, ?, ?)`,
         inst.id, node.id, node.type, node.label || 'AI 智能节点',
-        JSON.stringify({ summary }), Date.now() - t0, nowIso()
+        JSON.stringify({ summary }), Date.now() - t0, ts
       );
       for (const e of outEdges) queue.push(e.target);
-    } else if (node.type === 'approval' || node.type === 'sub_task') {
-      // Pause at human gate!
+    } else if (node.type === 'approval') {
       waiting.add(nodeId);
+      if (isRealSr) {
+        const srRow = queryOne('SELECT * FROM service_requests WHERE id = ?', inst.entity_id);
+        const existingApp = queryOne("SELECT id FROM approvals WHERE wf_instance_id = ? AND wf_node_id = ? AND status = 'pending'", inst.id, node.id);
+        if (srRow && !existingApp) {
+          const approverIds = resolveNodeApprovers(node.config, srRow, inst.tenant_id);
+          const stepOrder = Number(queryOne('SELECT COALESCE(MAX(step_order), 0) AS m FROM approvals WHERE entity_type = ? AND entity_id = ?', 'service_request', srRow.id)?.m || 0) + 1;
+          const mode = node.config?.mode || (node.config?.approver_type === 'approval_group' ? 'any' : 'serial');
+          const expIso = new Date(Date.now() + 7 * 86400000).toISOString();
+          const requester = queryOne('SELECT full_name FROM users WHERE id = ?', srRow.requester_id);
+          for (const uid of approverIds) {
+            const tok = crypto.randomBytes(18).toString('hex');
+            execute(
+              `INSERT INTO approvals (tenant_id, entity_type, entity_id, step_order, step_name, mode, approver_id, status, action_token, token_expires_at, group_code, wf_instance_id, wf_node_id, created_at)
+               VALUES (?, 'service_request', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+              inst.tenant_id, srRow.id, stepOrder, node.label || '流程审批', mode, uid, tok, expIso,
+              node.config?.support_group_code || '', inst.id, node.id, ts
+            );
+            await dispatchEventNotification({
+              eventCode: 'request.approval_needed',
+              recipientUserIds: [uid],
+              vars: {
+                ticket_no: srRow.ticket_no,
+                title: srRow.title,
+                offering_name: context.offering_name || '',
+                requester: requester?.full_name || '',
+                approval_url: `${CONSOLE_ORIGIN}/?approveToken=${tok}`,
+              },
+              entityType: 'service_request',
+              entityId: srRow.id,
+              tenantId: inst.tenant_id,
+            });
+          }
+          execute(
+            `UPDATE service_requests SET status = 'pending_approval', approval_status = 'pending', current_approval_step = ?, updated_at = ? WHERE id = ?`,
+            stepOrder, ts, srRow.id
+          );
+        }
+      }
       execute(
         `INSERT INTO wf_step_logs (instance_id, node_id, node_type, node_label, status, actor_name, output_json, duration_ms, created_at)
-         VALUES (?, ?, ?, ?, 'waiting', ?, ?, ?, ?)`,
-        inst.id, node.id, node.type, node.label || node.type,
-        node.type === 'approval' ? '待审批人处理' : '待支持组执行',
-        JSON.stringify({ config: node.config || {} }), Date.now() - t0, nowIso()
+         VALUES (?, ?, ?, ?, 'waiting', '待审批人处理', ?, ?, ?)`,
+        inst.id, node.id, node.type, node.label || '审批节点', JSON.stringify({ config: node.config || {} }), Date.now() - t0, ts
+      );
+    } else if (node.type === 'sub_task') {
+      waiting.add(nodeId);
+      if (isRealSr) {
+        const srRow = queryOne('SELECT * FROM service_requests WHERE id = ?', inst.entity_id);
+        const existingTask = queryOne('SELECT id FROM tasks WHERE wf_instance_id = ? AND wf_node_id = ?', inst.id, node.id);
+        if (srRow && !existingTask) {
+          // Recalculate fulfillment SLA cleanly once moving out of approval!
+          if (srRow.status !== 'in_fulfillment') {
+            const offering = queryOne('SELECT * FROM service_offerings WHERE id = ?', srRow.offering_id);
+            const freshSla = calculateRequestSla(offering?.sla_policy_id || srRow.sla_policy_id, offering?.estimated_delivery_hours || 24, new Date(), srRow.tenant_id);
+            execute(
+              `UPDATE service_requests SET status = 'in_fulfillment', approval_status = 'approved', sla_due = ?, sla_breached = 0, updated_at = ? WHERE id = ?`,
+              freshSla.sla_due, ts, srRow.id
+            );
+          }
+          const sg = node.config?.support_group_code
+            ? queryOne('SELECT id FROM support_groups WHERE tenant_id = ? AND code = ?', inst.tenant_id, node.config.support_group_code)
+            : null;
+          const sgId = sg?.id || srRow.support_group_id || null;
+          const taskNo = nextTicketNo('TSK');
+          const seq = Number(queryOne("SELECT COUNT(*) AS c FROM tasks WHERE parent_type = 'service_request' AND parent_id = ?", srRow.id)?.c || 0) + 1;
+          execute(
+            `INSERT INTO tasks (
+              tenant_id, task_no, title, description, parent_type, parent_id, seq_order,
+              execution_mode, status, priority, support_group_id, wf_instance_id, wf_node_id,
+              created_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'service_request', ?, ?, 'parallel', 'open', 'P3', ?, ?, ?, ?, ?, ?)`,
+            inst.tenant_id, taskNo, node.config?.task_title || node.label || '流程履约任务',
+            `由 DAG 流程节点「${node.label}」自动派发`, srRow.id, seq, sgId, inst.id, node.id,
+            srRow.created_by || 1, ts, ts
+          );
+          execute(
+            `INSERT INTO work_logs (tenant_id, entity_type, entity_id, log_type, content, author_name, is_public, created_at)
+             VALUES (?, 'service_request', ?, 'system_event', ?, 'DAG 流程引擎', 1, ?)`,
+            inst.tenant_id, srRow.id, `DAG 流程已自动派发履约任务 ${taskNo}：${node.config?.task_title || node.label}。`, ts
+          );
+        }
+      }
+      execute(
+        `INSERT INTO wf_step_logs (instance_id, node_id, node_type, node_label, status, actor_name, output_json, duration_ms, created_at)
+         VALUES (?, ?, ?, ?, 'waiting', '待支持组执行', ?, ?, ?)`,
+        inst.id, node.id, node.type, node.label || '运维子任务', JSON.stringify({ config: node.config || {} }), Date.now() - t0, ts
       );
     } else if (node.type === 'end') {
       completed.add(nodeId);
@@ -189,8 +302,30 @@ async function advanceInstance(instanceId, queueNodeIds = [], user = null) {
       execute(
         `INSERT INTO wf_step_logs (instance_id, node_id, node_type, node_label, status, actor_name, output_json, duration_ms, created_at)
          VALUES (?, ?, ?, ?, 'completed', '系统', '{"finished":true}', ?, ?)`,
-        inst.id, node.id, node.type, node.label || '流程结束', Date.now() - t0, nowIso()
+        inst.id, node.id, node.type, node.label || '流程结束', Date.now() - t0, ts
       );
+      if (isRealSr) {
+        const srRow = queryOne('SELECT * FROM service_requests WHERE id = ?', inst.entity_id);
+        if (srRow && !['fulfilled', 'closed', 'cancelled', 'rejected'].includes(srRow.status)) {
+          execute(
+            `UPDATE service_requests SET status = 'fulfilled', approval_status = 'approved', fulfilled_at = ?, updated_at = ? WHERE id = ?`,
+            ts, ts, srRow.id
+          );
+          execute(
+            `INSERT INTO work_logs (tenant_id, entity_type, entity_id, log_type, content, author_name, is_public, created_at)
+             VALUES (?, 'service_request', ?, 'status_change', 'DAG 流程引擎全部节点已执行完毕，服务请求自动标记为「已交付」。', 'DAG 流程引擎', 1, ?)`,
+            inst.tenant_id, srRow.id, ts
+          );
+          await dispatchEventNotification({
+            eventCode: 'request.fulfilled',
+            recipientUserIds: [srRow.requester_id],
+            vars: { ticket_no: srRow.ticket_no, title: srRow.title },
+            entityType: 'service_request',
+            entityId: srRow.id,
+            tenantId: inst.tenant_id,
+          });
+        }
+      }
     }
   }
 
@@ -253,12 +388,15 @@ async function completeWaitingNode(instanceId, nodeId, decision = 'approve', use
 function getInstanceDetail(instanceId) {
   const inst = queryOne('SELECT * FROM wf_instances WHERE id = ?', Number(instanceId));
   if (!inst) return null;
+  const def = queryOne('SELECT dag_json, version, name FROM wf_definitions WHERE id = ?', inst.definition_id);
   const logs = queryAll('SELECT * FROM wf_step_logs WHERE instance_id = ? ORDER BY id ASC', inst.id).map((l) => ({
     ...l,
     output: parseJson(l.output_json, {}),
   }));
   return {
     ...inst,
+    dag: parseJson(def?.dag_json, { nodes: [], edges: [] }),
+    wf_version: def?.version || 1,
     current_node_ids: parseJson(inst.current_node_ids_json, []),
     completed_node_ids: parseJson(inst.completed_node_ids_json, []),
     context: parseJson(inst.context_json, {}),
@@ -303,7 +441,6 @@ async function draftWorkflowFromPrompt(prompt, user = null) {
     }
   }
 
-  // Crisp deterministic fallback when LLM key is absent
   const isParallel = /并行|同时|分派/.test(prompt);
   const hasWebhook = /webhook|飞书|企微|通知|推送|短信/i.test(prompt);
   const title = prompt.slice(0, 22).replace(/[。！？.!?]+$/, '') || '智能生成审批与履约流';
