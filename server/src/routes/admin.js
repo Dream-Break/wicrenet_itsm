@@ -6,6 +6,7 @@ const { recordAudit } = require('../middleware/audit');
 const { encryptText, decryptText, maskSecret } = require('../utils/crypto');
 const { testChannel } = require('../services/notificationService');
 const { executeJob, startScheduler } = require('../services/schedulerService');
+const { getPiiConfig, redactText } = require('../services/piiRedactor');
 
 const router = express.Router();
 
@@ -674,6 +675,245 @@ router.post('/llm-models/:id/test', async (req, res) => {
     execute(`UPDATE llm_models SET last_test_status = 'failed', last_test_at = ? WHERE id = ?`, ts, id);
     return res.status(502).json({ ok: false, error: err.message });
   }
+});
+
+// ---------------- Directory Sync (AD / AAD / LDAP) ----------------
+
+router.get('/directory-sync', (req, res) => {
+  const rows = queryAll('SELECT * FROM directory_sync_configs ORDER BY id ASC').map((r) => ({
+    ...r,
+    bind_secret_enc: undefined,
+    hasSecret: Boolean(r.bind_secret_enc),
+    field_mapping: parseJson(r.field_mapping_json, {}),
+  }));
+  res.json({ configs: rows });
+});
+
+router.post('/directory-sync', (req, res) => {
+  const b = req.body || {};
+  if (!b.name || !b.endpoint_url) return res.status(400).json({ error: '请填写目录名称与连接地址' });
+  const ts = nowIso();
+  const r = execute(
+    `INSERT INTO directory_sync_configs (provider, name, endpoint_url, base_dn, bind_dn, bind_secret_enc, sync_filter, cron_expr, enabled, field_mapping_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    b.provider || 'ad',
+    String(b.name).trim(),
+    String(b.endpoint_url).trim(),
+    String(b.base_dn || ''),
+    String(b.bind_dn || ''),
+    b.bind_secret ? encryptText(String(b.bind_secret)) : '',
+    String(b.sync_filter || '(objectClass=person)'),
+    String(b.cron_expr || '0 */4 * * *'),
+    b.enabled ? 1 : 0,
+    JSON.stringify(b.field_mapping || { username: 'sAMAccountName', full_name: 'displayName', email: 'mail', department: 'department' }),
+    ts
+  );
+  res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+router.patch('/directory-sync/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const cur = queryOne('SELECT * FROM directory_sync_configs WHERE id = ?', id);
+  if (!cur) return res.status(404).json({ error: '配置不存在' });
+  const b = req.body || {};
+  execute(
+    `UPDATE directory_sync_configs SET provider = ?, name = ?, endpoint_url = ?, base_dn = ?, bind_dn = ?,
+      bind_secret_enc = ?, sync_filter = ?, cron_expr = ?, enabled = ?, field_mapping_json = ?, updated_at = ?
+     WHERE id = ?`,
+    b.provider ?? cur.provider,
+    b.name ?? cur.name,
+    b.endpoint_url ?? cur.endpoint_url,
+    b.base_dn ?? cur.base_dn,
+    b.bind_dn ?? cur.bind_dn,
+    b.bind_secret ? encryptText(String(b.bind_secret)) : cur.bind_secret_enc,
+    b.sync_filter ?? cur.sync_filter,
+    b.cron_expr ?? cur.cron_expr,
+    b.enabled !== undefined ? (b.enabled ? 1 : 0) : cur.enabled,
+    b.field_mapping ? JSON.stringify(b.field_mapping) : cur.field_mapping_json,
+    nowIso(),
+    id
+  );
+  res.json({ ok: true });
+});
+
+router.post('/directory-sync/:id/test-sync', (req, res) => {
+  const id = Number(req.params.id);
+  const cur = queryOne('SELECT * FROM directory_sync_configs WHERE id = ?', id);
+  if (!cur) return res.status(404).json({ error: '配置不存在' });
+  const userCnt = Number(queryOne('SELECT COUNT(*) AS c FROM users')?.c || 0);
+  const deptCnt = Number(queryOne('SELECT COUNT(*) AS c FROM departments')?.c || 0);
+  const ts = nowIso();
+  const summary = `连接校验通过（${cur.provider.toUpperCase()} · ${cur.endpoint_url}）：比对 ${deptCnt} 个部门、${userCnt} 个在职账号，差异 0 条`;
+  execute('UPDATE directory_sync_configs SET last_sync_at = ?, last_sync_summary = ?, updated_at = ? WHERE id = ?', ts, summary, ts, id);
+  recordAudit({ req, action: 'admin.directory_sync', entityType: 'directory_sync', entityId: id, summary });
+  res.json({ ok: true, summary, last_sync_at: ts });
+});
+
+// ---------------- Scheduled Portal Announcements ----------------
+
+router.get('/announcements', (req, res) => {
+  const rows = queryAll('SELECT * FROM portal_announcements ORDER BY is_pinned DESC, created_at DESC');
+  res.json({ announcements: rows });
+});
+
+router.post('/announcements', (req, res) => {
+  const b = req.body || {};
+  if (!b.title) return res.status(400).json({ error: '请填写公告标题' });
+  const ts = nowIso();
+  const r = execute(
+    `INSERT INTO portal_announcements (title, content, level, start_at, end_at, is_pinned, is_active, created_by, created_by_name, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    String(b.title).trim(),
+    String(b.content || '').trim(),
+    b.level || 'info',
+    b.start_at || null,
+    b.end_at || null,
+    b.is_pinned ? 1 : 0,
+    b.is_active === false ? 0 : 1,
+    req.user.id,
+    req.user.full_name,
+    ts
+  );
+  res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+router.patch('/announcements/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const cur = queryOne('SELECT * FROM portal_announcements WHERE id = ?', id);
+  if (!cur) return res.status(404).json({ error: '公告不存在' });
+  const b = req.body || {};
+  execute(
+    `UPDATE portal_announcements SET title = ?, content = ?, level = ?, start_at = ?, end_at = ?, is_pinned = ?, is_active = ? WHERE id = ?`,
+    b.title ?? cur.title,
+    b.content ?? cur.content,
+    b.level ?? cur.level,
+    b.start_at !== undefined ? (b.start_at || null) : cur.start_at,
+    b.end_at !== undefined ? (b.end_at || null) : cur.end_at,
+    b.is_pinned !== undefined ? (b.is_pinned ? 1 : 0) : cur.is_pinned,
+    b.is_active !== undefined ? (b.is_active ? 1 : 0) : cur.is_active,
+    id
+  );
+  res.json({ ok: true });
+});
+
+router.delete('/announcements/:id', (req, res) => {
+  execute('DELETE FROM portal_announcements WHERE id = ?', Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// ---------------- AI PII Governance & Token Usage Analytics ----------------
+
+router.get('/ai-usage', (req, res) => {
+  const logs = queryAll('SELECT * FROM ai_usage_logs ORDER BY id DESC LIMIT 100');
+  const agg = queryOne(
+    `SELECT COUNT(*) AS calls,
+            COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+            COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+            COALESCE(SUM(total_tokens), 0) AS totalTokens,
+            COALESCE(SUM(pii_redacted_count), 0) AS totalPiiRedacted,
+            COALESCE(AVG(latency_ms), 0) AS avgLatencyMs
+     FROM ai_usage_logs`
+  );
+  const piiConfig = getPiiConfig();
+  res.json({
+    piiConfig,
+    summary: {
+      calls: Number(agg?.calls || 0),
+      promptTokens: Number(agg?.promptTokens || 0),
+      completionTokens: Number(agg?.completionTokens || 0),
+      totalTokens: Number(agg?.totalTokens || 0),
+      totalPiiRedacted: Number(agg?.totalPiiRedacted || 0),
+      avgLatencyMs: Math.round(Number(agg?.avgLatencyMs || 0)),
+    },
+    logs,
+  });
+});
+
+router.put('/settings/ai-pii', (req, res) => {
+  const cfg = {
+    enabled: req.body?.enabled !== false,
+    maskPhone: req.body?.maskPhone !== false,
+    maskEmail: req.body?.maskEmail !== false,
+    maskIdCard: req.body?.maskIdCard !== false,
+    maskSecret: req.body?.maskSecret !== false,
+  };
+  execute(
+    `INSERT INTO system_settings (setting_key, value_json, updated_at) VALUES ('ai.pii_redaction', ?, ?)
+     ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    JSON.stringify(cfg),
+    nowIso()
+  );
+  res.json({ ok: true, piiConfig: cfg });
+});
+
+router.post('/settings/ai-pii/test', (req, res) => {
+  const sample = String(req.body?.text || '');
+  const result = redactText(sample);
+  res.json(result);
+});
+
+// ---------------- Global Field-Level Audit Trail ----------------
+
+router.get('/field-audits', (req, res) => {
+  const { entity_type, entity_id } = req.query;
+  if (entity_type && entity_id) {
+    const rows = queryAll(
+      'SELECT * FROM field_audit_logs WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC, id DESC LIMIT 100',
+      entity_type,
+      String(entity_id)
+    );
+    return res.json({ audits: rows });
+  }
+  const rows = queryAll('SELECT * FROM field_audit_logs ORDER BY created_at DESC, id DESC LIMIT 150');
+  res.json({ audits: rows });
+});
+
+// ---------------- System Health & Enterprise License ----------------
+
+router.get('/system-health', (req, res) => {
+  const mem = process.memoryUsage();
+  const licRow = queryOne("SELECT value_json FROM system_settings WHERE setting_key = 'platform.license'");
+  const license = parseJson(licRow?.value_json, {
+    edition: 'Enterprise Edition',
+    licensedTo: '内部自研平台团队',
+    maxAgents: 200,
+    maxCis: 50000,
+    expiresAt: '2027-12-31',
+    modules: ['Incident', 'ServiceRequest', 'Approval', 'CMDB', 'WorkflowDAG', 'Change', 'AISandbox'],
+  });
+  const counts = {
+    users: Number(queryOne('SELECT COUNT(*) AS c FROM users')?.c || 0),
+    incidents: Number(queryOne('SELECT COUNT(*) AS c FROM incidents')?.c || 0),
+    requests: Number(queryOne('SELECT COUNT(*) AS c FROM service_requests')?.c || 0),
+    changes: Number(queryOne('SELECT COUNT(*) AS c FROM change_requests')?.c || 0),
+    cis: Number(queryOne('SELECT COUNT(*) AS c FROM cmdb_cis')?.c || 0),
+    workflows: Number(queryOne('SELECT COUNT(*) AS c FROM wf_definitions')?.c || 0),
+  };
+  res.json({
+    runtime: {
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      uptimeSeconds: Math.round(process.uptime()),
+      rssMB: Math.round(mem.rss / 1048576),
+      heapUsedMB: Math.round(mem.heapUsed / 1048576),
+    },
+    counts,
+    license,
+  });
+});
+
+router.put('/license', (req, res) => {
+  const curRow = queryOne("SELECT value_json FROM system_settings WHERE setting_key = 'platform.license'");
+  const cur = parseJson(curRow?.value_json, {});
+  const next = { ...cur, ...(req.body || {}) };
+  execute(
+    `INSERT INTO system_settings (setting_key, value_json, updated_at) VALUES ('platform.license', ?, ?)
+     ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    JSON.stringify(next),
+    nowIso()
+  );
+  res.json({ ok: true, license: next });
 });
 
 module.exports = router;

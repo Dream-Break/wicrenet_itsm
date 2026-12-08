@@ -142,6 +142,297 @@ function ensureGovernanceSeeds() {
       }
     }
   }
+
+  // 7. CMDB 4-Layer Classes, 11 CIs & 15 Directed Relations (idempotent)
+  const ciCount = Number(queryOne('SELECT COUNT(*) AS cnt FROM cmdb_cis')?.cnt || 0);
+  if (ciCount === 0) {
+    const qAll = require('./index').queryAll;
+    const sgMap = new Map(qAll('SELECT id, code FROM support_groups').map((g) => [g.code, g.id]));
+    const uMap = new Map(qAll('SELECT id, username FROM users').map((u) => [u.username, u.id]));
+
+    const classDefs = [
+      { code: 'CI_ROOT', name: '配置项根类', layer: 'infra', parent: null, icon: 'Layers', traits: ['Auditable'] },
+      { code: 'BUSINESS_SERVICE', name: '业务服务', layer: 'business', parent: 'CI_ROOT', icon: 'Globe', traits: ['SLA_Bound', 'BusinessCritical'] },
+      { code: 'APP_SERVICE', name: '应用服务 / 微服务', layer: 'application', parent: 'CI_ROOT', icon: 'Cpu', traits: ['Deployable', 'Monitorable'] },
+      { code: 'DATABASE', name: '数据库集群', layer: 'middleware', parent: 'CI_ROOT', icon: 'Database', traits: ['BackupRequired', 'HighAvailability'] },
+      { code: 'CACHE_MQ', name: '缓存与消息中间件', layer: 'middleware', parent: 'CI_ROOT', icon: 'Zap', traits: ['Clustered', 'Monitorable'] },
+      { code: 'K8S_CLUSTER', name: '容器算力集群', layer: 'infra', parent: 'CI_ROOT', icon: 'Boxes', traits: ['AutoScaling', 'MultiAZ'] },
+      { code: 'PHYSICAL_HOST', name: '物理宿主机 / 网络网关', layer: 'infra', parent: 'CI_ROOT', icon: 'Server', traits: ['OutOfBandBMC', 'AssetTracked'] },
+      { code: 'WORKSTATION', name: '员工办公终端', layer: 'infra', parent: 'CI_ROOT', icon: 'Laptop', traits: ['AssetTracked', 'MDMEnrolled'] },
+    ];
+    const clsIds = {};
+    const clsPaths = {};
+    for (const c of classDefs) {
+      const parentId = c.parent ? clsIds[c.parent] : null;
+      const parentPath = c.parent ? clsPaths[c.parent] : '';
+      const p = `${parentPath}/${c.code}`;
+      const r = execute(
+        `INSERT INTO cmdb_classes (code, name, layer, parent_id, path, icon, traits_json, description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        c.code, c.name, c.layer, parentId, p, c.icon, JSON.stringify(c.traits), `${c.name}本体定义`, ts
+      );
+      clsIds[c.code] = Number(r.lastInsertRowid);
+      clsPaths[c.code] = p;
+    }
+
+    const ciDefs = [
+      { code: 'SVC-PAYMENT', name: '在线支付核心服务', cls: 'BUSINESS_SERVICE', layer: 'business', env: 'prod', sg: 'SG-APP', owner: 'agent3', region: '华东-上海', ip: '10.10.1.10', ver: 'v4.2.0', attrs: { rto: '5m', tier: 'Tier-0', owner_dept: '金融事业部' } },
+      { code: 'SVC-ORDER', name: '全渠道订单中心', cls: 'BUSINESS_SERVICE', layer: 'business', env: 'prod', sg: 'SG-APP', owner: 'agent3', region: '华东-上海', ip: '10.10.1.20', ver: 'v3.8.1', attrs: { rto: '15m', tier: 'Tier-0', owner_dept: '电商产品部' } },
+      { code: 'SVC-ERP', name: '财务 ERP 核心门户', cls: 'BUSINESS_SERVICE', layer: 'business', env: 'prod', sg: 'SG-APP', owner: 'agent3', region: '华东-上海', ip: '10.10.1.30', ver: 'v6.1.4', attrs: { rto: '30m', tier: 'Tier-1', owner_dept: '财务部' } },
+      { code: 'APP-PAY-GW', name: '支付网关集群', cls: 'APP_SERVICE', layer: 'application', env: 'prod', sg: 'SG-APP', owner: 'agent3', region: '华东-上海', ip: '10.20.4.11', ver: '2.14.0', attrs: { replicas: 6, runtime: 'Go 1.24' } },
+      { code: 'APP-ORDER-API', name: '订单与结算核心 API', cls: 'APP_SERVICE', layer: 'application', env: 'prod', sg: 'SG-APP', owner: 'agent3', region: '华东-上海', ip: '10.20.4.22', ver: '3.5.2', attrs: { replicas: 8, runtime: 'Java 21' } },
+      { code: 'APP-RISK-ENG', name: '实时风控引擎', cls: 'APP_SERVICE', layer: 'application', env: 'prod', sg: 'SG-NET', owner: 'agent2', region: '华东-上海', ip: '10.20.4.35', ver: '1.9.4', attrs: { replicas: 4, runtime: 'Go 1.24' } },
+      { code: 'DB-PG-CORE', name: '核心交易 PostgreSQL 主库', cls: 'DATABASE', layer: 'middleware', env: 'prod', sg: 'SG-INFRA', owner: 'lead', region: '上海金融专区', ip: '10.30.8.101', ver: '16.2', attrs: { cpu: '32C', memory: '128GB', storage: '4TB NVMe' } },
+      { code: 'CACHE-REDIS-01', name: '会话限流 Redis 集群', cls: 'CACHE_MQ', layer: 'middleware', env: 'prod', sg: 'SG-INFRA', owner: 'lead', region: '上海金融专区', ip: '10.30.8.110', ver: '7.2.4', attrs: { nodes: 6, memory: '64GB' } },
+      { code: 'MQ-KAFKA-01', name: '交易事件消息总线 Kafka', cls: 'CACHE_MQ', layer: 'middleware', env: 'prod', sg: 'SG-INFRA', owner: 'lead', region: '上海金融专区', ip: '10.30.8.120', ver: '3.7.0', attrs: { brokers: 5, partitions: 128 } },
+      { code: 'K8S-SH-PROD-01', name: '上海生产 K8s 算力集群', cls: 'K8S_CLUSTER', layer: 'infra', env: 'prod', sg: 'SG-INFRA', owner: 'lead', region: '上海张江 IDC', ip: '10.40.0.10', ver: 'v1.30.4', attrs: { worker_nodes: 24, total_cpu: '1536C' } },
+      { code: 'VM-SH-DB-01', name: '上海金融专区数据库宿主机', cls: 'PHYSICAL_HOST', layer: 'infra', env: 'prod', sg: 'SG-INFRA', owner: 'lead', region: '上海金融专区', ip: '10.40.1.88', ver: 'RHEL 9.4', attrs: { bmc_ip: '192.168.100.88', rack: 'B04-U12' } },
+      { code: 'FW-SH-VPN-02', name: '上海研发 SSL-VPN 边界网关', cls: 'PHYSICAL_HOST', layer: 'infra', env: 'prod', sg: 'SG-NET', owner: 'agent2', region: '上海张江 IDC', ip: '10.40.9.2', ver: 'FortiOS 7.4', attrs: { max_tunnels: 5000, isp: '电信+联通双线' } },
+    ];
+    const ciIds = {};
+    for (const ci of ciDefs) {
+      const r = execute(
+        `INSERT INTO cmdb_cis (ci_code, name, class_id, layer, env_tier, lifecycle_status, owner_group_id, owner_user_id, region, ip_address, version, attributes_json, description, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ci.code, ci.name, clsIds[ci.cls], ci.layer, ci.env,
+        sgMap.get(ci.sg) || null, uMap.get(ci.owner) || null,
+        ci.region, ci.ip, ci.ver, JSON.stringify(ci.attrs), `${ci.name} (${ci.region})`, ts, ts
+      );
+      ciIds[ci.code] = Number(r.lastInsertRowid);
+    }
+
+    // Directed edges: source DEPENDS_ON / HOSTED_ON target (upstream -> downstream)
+    const rels = [
+      ['SVC-PAYMENT', 'APP-PAY-GW', 'DEPENDS_ON', '支付入口路由'],
+      ['SVC-PAYMENT', 'APP-RISK-ENG', 'DEPENDS_ON', '支付前实时风控校验'],
+      ['SVC-ORDER', 'APP-ORDER-API', 'DEPENDS_ON', '订单核心交易处理'],
+      ['SVC-ORDER', 'APP-PAY-GW', 'DEPENDS_ON', '调用支付通道'],
+      ['SVC-ERP', 'APP-ORDER-API', 'DEPENDS_ON', '读取结算订单明细'],
+      ['APP-PAY-GW', 'DB-PG-CORE', 'DEPENDS_ON', '交易账务落库'],
+      ['APP-PAY-GW', 'CACHE-REDIS-01', 'DEPENDS_ON', '分布式幂等锁与限流'],
+      ['APP-ORDER-API', 'DB-PG-CORE', 'DEPENDS_ON', '订单主表读写'],
+      ['APP-ORDER-API', 'CACHE-REDIS-01', 'DEPENDS_ON', '库存热点缓存'],
+      ['APP-ORDER-API', 'MQ-KAFKA-01', 'CONNECTS_TO', '发布订单结算事件'],
+      ['APP-RISK-ENG', 'CACHE-REDIS-01', 'DEPENDS_ON', '实时特征窗口查询'],
+      ['APP-RISK-ENG', 'MQ-KAFKA-01', 'CONNECTS_TO', '消费交易行为流'],
+      ['APP-PAY-GW', 'K8S-SH-PROD-01', 'HOSTED_ON', '容器化运行'],
+      ['APP-ORDER-API', 'K8S-SH-PROD-01', 'HOSTED_ON', '容器化运行'],
+      ['APP-RISK-ENG', 'K8S-SH-PROD-01', 'HOSTED_ON', '容器化运行'],
+      ['DB-PG-CORE', 'VM-SH-DB-01', 'HOSTED_ON', '金融专区物理承载'],
+      ['CACHE-REDIS-01', 'K8S-SH-PROD-01', 'HOSTED_ON', 'StatefulSet 运行'],
+      ['MQ-KAFKA-01', 'VM-SH-DB-01', 'HOSTED_ON', '高 IO 宿主机承载'],
+    ];
+    for (const [src, dst, relType, desc] of rels) {
+      if (ciIds[src] && ciIds[dst]) {
+        execute(
+          'INSERT OR IGNORE INTO cmdb_relations (source_ci_id, target_ci_id, relation_type, description, created_at) VALUES (?, ?, ?, ?, ?)',
+          ciIds[src], ciIds[dst], relType, desc, ts
+        );
+      }
+    }
+
+    // Link existing seeded incidents to realistic CMDB CIs
+    execute("UPDATE incidents SET ci_id = ? WHERE title LIKE '%ERP%' AND ci_id IS NULL", ciIds['APP-ORDER-API']);
+    execute("UPDATE incidents SET ci_id = ? WHERE title LIKE '%VPN%' AND ci_id IS NULL", ciIds['FW-SH-VPN-02']);
+  }
+
+  // 8. Visual DAG Workflow Definitions (3 pre-built enterprise workflows)
+  const wfCount = Number(queryOne('SELECT COUNT(*) AS cnt FROM wf_definitions')?.cnt || 0);
+  if (wfCount === 0) {
+    const admin = queryOne("SELECT id, full_name FROM users WHERE username = 'admin'");
+    const workflows = [
+      {
+        wf_key: 'wf.change.normal_cab',
+        name: '常规生产变更 CAB 审批与 CMDB 自动回写流',
+        module_type: 'change',
+        description: '适用于生产核心系统常规变更：风险评估 → 条件分支（高风险走 CAB 会签）→ 实施部署 → Webhook 通知 → 自动回写 CMDB',
+        dag: {
+          variables: [{ name: 'risk_level', type: 'string', defaultValue: 'high' }],
+          nodes: [
+            { id: 'n_start', type: 'start', label: '发起变更申请', position: { x: 60, y: 160 }, config: {} },
+            { id: 'n_cond', type: 'condition', label: '风险级别判定', position: { x: 260, y: 160 }, config: { expression: "risk_level == 'high' || risk_level == 'critical'" } },
+            { id: 'n_cab', type: 'approval', label: 'CAB 委员会审批', position: { x: 490, y: 70 }, config: { approver_type: 'approval_group', support_group_code: 'SG-CAB', mode: 'any' } },
+            { id: 'n_lead', type: 'approval', label: '支持组主管快速审批', position: { x: 490, y: 250 }, config: { approver_type: 'support_group_lead', support_group_code: 'SG-INFRA' } },
+            { id: 'n_task', type: 'sub_task', label: '执行变更实施窗口', position: { x: 740, y: 160 }, config: { support_group_code: 'SG-INFRA', task_title: '按实施方案执行生产变更与冒烟校验' } },
+            { id: 'n_hook', type: 'webhook', label: '推送变更完成飞书群通知', position: { x: 960, y: 160 }, config: { url: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo', method: 'POST', simulate: true } },
+            { id: 'n_end', type: 'end', label: '提交 CMDB 并闭环', position: { x: 1180, y: 160 }, config: {} },
+          ],
+          edges: [
+            { id: 'e1', source: 'n_start', target: 'n_cond' },
+            { id: 'e2', source: 'n_cond', target: 'n_cab', label: '高/极高风险', condition: 'true' },
+            { id: 'e3', source: 'n_cond', target: 'n_lead', label: '中/低风险', condition: 'false' },
+            { id: 'e4', source: 'n_cab', target: 'n_task' },
+            { id: 'e5', source: 'n_lead', target: 'n_task' },
+            { id: 'e6', source: 'n_task', target: 'n_hook' },
+            { id: 'e7', source: 'n_hook', target: 'n_end' },
+          ],
+        },
+      },
+      {
+        wf_key: 'wf.sr.onboarding_parallel',
+        name: '新员工入职资源并行开通流',
+        module_type: 'service_request',
+        description: '主管与 IT 复核审批通过后，自动并行分派「域账号/邮箱」与「电脑装机」，汇聚后再解锁「VPN 开通」',
+        dag: {
+          variables: [],
+          nodes: [
+            { id: 'n_start', type: 'start', label: '员工提交入职礼包', position: { x: 50, y: 160 }, config: {} },
+            { id: 'n_app1', type: 'approval', label: '直属主管审批', position: { x: 250, y: 160 }, config: { approver_type: 'direct_manager' } },
+            { id: 'n_split', type: 'parallel_split', label: '并行分发', position: { x: 450, y: 160 }, config: {} },
+            { id: 'n_t1', type: 'sub_task', label: '开通 AD 账号与邮箱', position: { x: 650, y: 70 }, config: { support_group_code: 'SG-DESK' } },
+            { id: 'n_t2', type: 'sub_task', label: '办公电脑标准装机', position: { x: 650, y: 250 }, config: { support_group_code: 'SG-DESK' } },
+            { id: 'n_join', type: 'parallel_join', label: '并行汇聚', position: { x: 870, y: 160 }, config: {} },
+            { id: 'n_t3', type: 'sub_task', label: '开通研发 VPN 策略', position: { x: 1050, y: 160 }, config: { support_group_code: 'SG-NET' } },
+            { id: 'n_end', type: 'end', label: '交付完成', position: { x: 1240, y: 160 }, config: {} },
+          ],
+          edges: [
+            { id: 'e1', source: 'n_start', target: 'n_app1' },
+            { id: 'e2', source: 'n_app1', target: 'n_split' },
+            { id: 'e3', source: 'n_split', target: 'n_t1' },
+            { id: 'e4', source: 'n_split', target: 'n_t2' },
+            { id: 'e5', source: 'n_t1', target: 'n_join' },
+            { id: 'e6', source: 'n_t2', target: 'n_join' },
+            { id: 'e7', source: 'n_join', target: 'n_t3' },
+            { id: 'e8', source: 'n_t3', target: 'n_end' },
+          ],
+        },
+      },
+      {
+        wf_key: 'wf.incident.p1_escalation',
+        name: 'P1 重大故障 AI 研判与自动升级流',
+        module_type: 'incident',
+        description: '重大故障触发后自动调用 AI 影响面摘要分析、拉起应急协同通知并分派二线专家任务',
+        dag: {
+          variables: [],
+          nodes: [
+            { id: 'n_start', type: 'start', label: 'P1 重大事件触发', position: { x: 60, y: 140 }, config: {} },
+            { id: 'n_ai', type: 'ai_agent', label: 'AI 拓扑影响面研判', position: { x: 290, y: 140 }, config: { prompt: '结合关联 CMDB 拓扑生成上游受影响业务摘要与排查建议' } },
+            { id: 'n_hook', type: 'webhook', label: '触发应急群告警 Webhook', position: { x: 540, y: 140 }, config: { url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo', method: 'POST', simulate: true } },
+            { id: 'n_task', type: 'sub_task', label: '二线专家协同排障', position: { x: 790, y: 140 }, config: { support_group_code: 'SG-APP' } },
+            { id: 'n_end', type: 'end', label: '故障恢复复盘', position: { x: 1020, y: 140 }, config: {} },
+          ],
+          edges: [
+            { id: 'e1', source: 'n_start', target: 'n_ai' },
+            { id: 'e2', source: 'n_ai', target: 'n_hook' },
+            { id: 'e3', source: 'n_hook', target: 'n_task' },
+            { id: 'e4', source: 'n_task', target: 'n_end' },
+          ],
+        },
+      },
+    ];
+    for (const w of workflows) {
+      execute(
+        `INSERT INTO wf_definitions (wf_key, name, module_type, description, version, status, dag_json, created_by, created_by_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 1, 'published', ?, ?, ?, ?, ?)`,
+        w.wf_key, w.name, w.module_type, w.description, JSON.stringify(w.dag),
+        admin?.id || 1, admin?.full_name || '张明', ts, ts
+      );
+    }
+  }
+
+  // 9. Change Requests, Staged CMDB Changes & Templates
+  const chgCount = Number(queryOne('SELECT COUNT(*) AS cnt FROM change_requests')?.cnt || 0);
+  if (chgCount === 0) {
+    const qAll = require('./index').queryAll;
+    const sgMap = new Map(qAll('SELECT id, code FROM support_groups').map((g) => [g.code, g.id]));
+    const uMap = new Map(qAll('SELECT id, username FROM users').map((u) => [u.username, u.id]));
+    const ciMap = new Map(qAll('SELECT id, ci_code FROM cmdb_cis').map((c) => [c.ci_code, c.id]));
+
+    const tpls = [
+      ['生产数据库小版本安全补丁升级', 'normal', 'high', '【生产变更】核心数据库 {{ci_name}} 安全补丁升级至目标版本', '1. 切换只读流量至备库并完成全量逻辑快照备份；\n2. 滚动升级主库补丁并校验复制槽延迟；\n3. 核心业务回归验证 15 分钟。', '若 5 分钟内主从复制异常或连接池错误率 > 1%，立即触发 VIP 回切原主库快照。'],
+      ['应用服务常规镜像发版（蓝绿/滚动）', 'standard', 'low', '【标准发布】{{service_name}} 常规迭代版本上线', '1. 金丝雀发布 10% 流量观察 10 分钟；\n2. 指标正常后分批完成 100% 滚动替换。', '通过 K8s `kubectl rollout undo` 30 秒内回滚至上一稳定镜像。'],
+      ['核心网络网关应急限流/线路切换', 'emergency', 'critical', '【紧急变更】{{gateway_name}} 故障线路应急切换', '1. 核对备用线路 BGP/专线健康度；\n2. 下发路由策略切流并监控丢包率。', '恢复原主用出口路由权重并保留抓包现场。'],
+    ];
+    for (const [name, cat, risk, titleTpl, impl, rb] of tpls) {
+      execute(
+        `INSERT INTO change_templates (name, category, risk_level, title_template, implementation_plan, rollback_plan, is_public, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        name, cat, risk, titleTpl, impl, rb, uMap.get('admin') || 1, ts
+      );
+    }
+
+    const start1 = new Date(Date.now() + 2 * 86400000).toISOString();
+    const end1 = new Date(Date.now() + 2 * 86400000 + 2 * 3600000).toISOString();
+    const chg1No = nextTicketNo('CHG');
+    const c1 = execute(
+      `INSERT INTO change_requests (change_no, title, description, category, status, risk_level, priority, requester_id, owner_group_id, assignee_id, planned_start, planned_end, implementation_plan, rollback_plan, blast_radius_count, created_at, updated_at)
+       VALUES (?, '核心交易 PostgreSQL 主库小版本安全升级 (16.2 → 16.4) 与连接池扩容', '修复 CVE 安全漏洞并将最大连接数由 800 扩容至 1200，缓解月底结算并发阻塞。', 'normal', 'cab_approval', 'high', 'P2', ?, ?, ?, ?, ?, '1. 02:00 完成 WAL 归档快照；\n2. 备库先升级并切换验证；\n3. 原主库升级后回归核心支付与订单交易。', '若主从延迟 > 5s 或交易错误率异常，立即回切旧主库并恢复连接参数。', 5, ?, ?)`,
+      chg1No, uMap.get('lead') || 1, sgMap.get('SG-INFRA') || null, uMap.get('lead') || 1, start1, end1, ts, ts
+    );
+    const chg1Id = Number(c1.lastInsertRowid);
+    if (ciMap.get('DB-PG-CORE')) {
+      execute(
+        `INSERT INTO change_ci_staging (change_id, ci_id, staged_changes_json, applied) VALUES (?, ?, ?, 0)`,
+        chg1Id, ciMap.get('DB-PG-CORE'), JSON.stringify({ version: '16.4', memory: '256GB' })
+      );
+    }
+    // Create live CAB approval in shared approvals table so Approval Central shows it too!
+    const cabTok = crypto.randomBytes(18).toString('hex');
+    execute(
+      `INSERT INTO approvals (entity_type, entity_id, step_order, step_name, mode, group_code, approver_id, status, action_token, token_expires_at, created_at)
+       VALUES ('change', ?, 1, 'CAB 变更委员会审批', 'any', 'SG-CAB', ?, 'pending', ?, ?, ?)`,
+      chg1Id, uMap.get('admin') || 1, cabTok, new Date(Date.now() + 7 * 86400000).toISOString(), ts
+    );
+
+    const chg2No = nextTicketNo('CHG');
+    const c2 = execute(
+      `INSERT INTO change_requests (change_no, title, description, category, status, risk_level, priority, requester_id, owner_group_id, assignee_id, planned_start, planned_end, implementation_plan, rollback_plan, blast_radius_count, created_at, updated_at)
+       VALUES (?, '支付网关集群镜像滚动发布 (v2.14.0 → v2.14.2)', '优化渠道超时重试策略并补齐 Prometheus 指标采集。', 'standard', 'scheduled', 'low', 'P3', ?, ?, ?, ?, ?, '通过 K8s 蓝绿发布先切 10% 灰度流量，观察 15 分钟无异常后全量发布。', 'kubectl rollout undo 回滚至 v2.14.0。', 2, ?, ?)`,
+      chg2No, uMap.get('agent3') || 1, sgMap.get('SG-APP') || null, uMap.get('agent3') || 1, start1, end1, ts, ts
+    );
+    if (ciMap.get('APP-PAY-GW')) {
+      execute(
+        `INSERT INTO change_ci_staging (change_id, ci_id, staged_changes_json, applied) VALUES (?, ?, ?, 0)`,
+        Number(c2.lastInsertRowid), ciMap.get('APP-PAY-GW'), JSON.stringify({ version: '2.14.2' })
+      );
+    }
+
+    const chg3No = nextTicketNo('CHG');
+    const c3 = execute(
+      `INSERT INTO change_requests (change_no, title, description, category, status, risk_level, priority, requester_id, owner_group_id, assignee_id, planned_start, planned_end, implementation_plan, rollback_plan, blast_radius_count, created_at, updated_at)
+       VALUES (?, '上海研发 SSL-VPN 网关备用联通链路应急切流', '针对电信出口丢包导致的 IKE 掉线，紧急将 60% 隧道流量切至联通备用线路。', 'emergency', 'implementing', 'high', 'P1', ?, ?, ?, ?, ?, '1. 检查联通链路延迟 < 12ms；\n2. 调整策略路由权重 40/60 并观察隧道稳定度。', '恢复原默认路由策略。', 1, ?, ?)`,
+      chg3No, uMap.get('agent2') || 1, sgMap.get('SG-NET') || null, uMap.get('agent2') || 1, ts, end1, ts, ts
+    );
+    if (ciMap.get('FW-SH-VPN-02')) {
+      execute(
+        `INSERT INTO change_ci_staging (change_id, ci_id, staged_changes_json, applied) VALUES (?, ?, ?, 0)`,
+        Number(c3.lastInsertRowid), ciMap.get('FW-SH-VPN-02'), JSON.stringify({ version: 'FortiOS 7.4.3' })
+      );
+    }
+  }
+
+  // 10. Enterprise Governance Seeds: Directory Sync, Scheduled Announcements, Settings, Field Audits
+  const dirCount = Number(queryOne('SELECT COUNT(*) AS cnt FROM directory_sync_configs')?.cnt || 0);
+  if (dirCount === 0) {
+    execute(
+      `INSERT INTO directory_sync_configs (provider, name, endpoint_url, base_dn, bind_dn, sync_filter, cron_expr, enabled, last_sync_summary, updated_at)
+       VALUES ('ad', '企业 Active Directory (LDAPS)', 'ldaps://ad.corp.local:636', 'DC=corp,DC=local', 'CN=itsm-sync,OU=ServiceAccounts,DC=corp,DC=local', '(&(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))', '0 */4 * * *', 0, '尚未执行首次同步（可点击测试同步预览）', ?)`,
+      ts
+    );
+  }
+
+  const annCount = Number(queryOne('SELECT COUNT(*) AS cnt FROM portal_announcements')?.cnt || 0);
+  if (annCount === 0) {
+    const startWindow = new Date(Date.now() - 86400000).toISOString();
+    const endWindow = new Date(Date.now() + 14 * 86400000).toISOString();
+    execute(
+      `INSERT INTO portal_announcements (title, content, level, start_at, end_at, is_pinned, is_active, created_by, created_by_name, created_at)
+       VALUES ('本周六 02:00-04:00 核心 VPN 网关例行升级通知', '升级窗口期间远程 VPN 可能短时中断约 5 分钟，升级完成后自动重连，无需重复报修。', 'warning', ?, ?, 1, 1, 1, '张明', ?),
+              ('2026 办公电脑以旧换新通道已全面开放', '入职或设备领用满 3 年的同事，可在门户专题页一键校验资格并在线申领新款 MacBook Pro / ThinkPad。', 'info', ?, ?, 0, 1, 1, '张明', ?)`,
+      startWindow, endWindow, ts,
+      startWindow, endWindow, ts
+    );
+  }
+
+  const piiSetting = queryOne("SELECT setting_key FROM system_settings WHERE setting_key = 'ai.pii_redaction'");
+  if (!piiSetting) {
+    execute(
+      `INSERT INTO system_settings (setting_key, value_json, updated_at) VALUES
+       ('ai.pii_redaction', '{"enabled":true,"maskPhone":true,"maskEmail":true,"maskIdCard":true,"maskSecret":true}', ?),
+       ('platform.license', '{"edition":"Enterprise Edition","licensedTo":"内部自研平台团队","maxAgents":200,"maxCis":50000,"expiresAt":"2027-12-31","modules":["Incident","ServiceRequest","Approval","CMDB","WorkflowDAG","Change","AISandbox"]}', ?)`,
+      ts, ts
+    );
+  }
 }
 
 function seedIfEmpty() {

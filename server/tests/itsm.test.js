@@ -514,3 +514,117 @@ test('7. Approval Central (External Token & Callback), Work Calendar Holidays, A
   assert.equal(taskDetail.json.task.inc_ticket_no, autoInc.json.incident.ticket_no);
 });
 
+test('8. CMDB Topology & Cycle Guard, Visual DAG Workflow Engine, Change Management + CMDB Staging Commit & Enterprise Governance', async () => {
+  const adminToken = await login('admin');
+
+  // 1. CMDB Topology, Multi-hop Impact & Cycle Guard
+  const topo = await api('/api/cmdb/topology', { token: adminToken });
+  assert.equal(topo.status, 200, topo.text);
+  assert.ok(topo.json.cis.length >= 10);
+  const dbCi = topo.json.cis.find((c) => c.ci_code === 'DB-PG-CORE');
+  const paySvc = topo.json.cis.find((c) => c.ci_code === 'SVC-PAYMENT');
+  assert.ok(dbCi && paySvc);
+
+  const impact = await api(`/api/cmdb/cis/${dbCi.id}/impact`, { token: adminToken });
+  assert.equal(impact.status, 200, impact.text);
+  assert.ok(impact.json.blastRadiusCount >= 4, 'DB failure should impact upstream apps and business services');
+  assert.ok(impact.json.impactedBusinessServices.some((s) => s.ci_code === 'SVC-PAYMENT'));
+
+  // Cycle Guard: DB-PG-CORE -> SVC-PAYMENT would create a cycle and MUST be rejected with 400
+  const cycleTry = await api('/api/cmdb/relations', {
+    method: 'POST',
+    token: adminToken,
+    body: { source_ci_id: dbCi.id, target_ci_id: paySvc.id, relation_type: 'DEPENDS_ON' },
+  });
+  assert.equal(cycleTry.status, 400, 'Cycle guard must block circular dependency');
+
+  // 2. Visual DAG Workflow: AI draft -> save -> start trial run -> advance waiting node -> completed
+  const aiWf = await api('/api/workflows/ai-draft', {
+    method: 'POST',
+    token: adminToken,
+    body: { prompt: '员工申请 VPN，先直属主管审批，再并行分派开通，最后推送 Webhook 通知' },
+  });
+  assert.equal(aiWf.status, 200, aiWf.text);
+  assert.ok(aiWf.json.draft.dag.nodes.length >= 5);
+
+  const createdWf = await api('/api/workflows/definitions', {
+    method: 'POST',
+    token: adminToken,
+    body: { name: aiWf.json.draft.name, dag: aiWf.json.draft.dag, status: 'published' },
+  });
+  assert.equal(createdWf.status, 201, createdWf.text);
+
+  const started = await api('/api/workflows/instances/start', {
+    method: 'POST',
+    token: adminToken,
+    body: { definition_id: createdWf.json.id, context: { risk_level: 'high' } },
+  });
+  assert.equal(started.status, 201, started.text);
+  assert.equal(started.json.instance.status, 'waiting_approval');
+  const waitNodeId = started.json.instance.current_node_ids[0];
+  assert.ok(waitNodeId);
+
+  const adv1 = await api(`/api/workflows/instances/${started.json.instance.id}/nodes/${waitNodeId}/complete`, {
+    method: 'POST',
+    token: adminToken,
+    body: { decision: 'approve' },
+  });
+  assert.equal(adv1.status, 200, adv1.text);
+  assert.ok(adv1.json.instance.completed_node_ids.includes(waitNodeId));
+
+  // 3. Change Management + Staged CMDB CI Commit + Field Audit
+  const createdChg = await api('/api/changes', {
+    method: 'POST',
+    token: adminToken,
+    body: { title: 'Redis 集群升级 7.2.5', category: 'standard', risk_level: 'low', ci_ids: [dbCi.id] },
+  });
+  assert.equal(createdChg.status, 201, createdChg.text);
+  const chgId = createdChg.json.id;
+
+  const staged = await api(`/api/changes/${chgId}/stage-ci`, {
+    method: 'POST',
+    token: adminToken,
+    body: { ci_id: dbCi.id, staged_changes: { version: '16.5-test' } },
+  });
+  assert.equal(staged.status, 200, staged.text);
+  assert.ok(staged.json.blast.blastRadiusCount >= 4);
+
+  const impl = await api(`/api/changes/${chgId}/transition`, {
+    method: 'POST',
+    token: adminToken,
+    body: { toStatus: 'implementing' },
+  });
+  assert.equal(impl.status, 200, impl.text);
+
+  const closed = await api(`/api/changes/${chgId}/transition`, {
+    method: 'POST',
+    token: adminToken,
+    body: { toStatus: 'closed', commitStagedCis: true },
+  });
+  assert.equal(closed.status, 200, closed.text);
+  assert.equal(closed.json.committedCount, 1);
+
+  const dbAfter = await api(`/api/cmdb/cis/${dbCi.id}`, { token: adminToken });
+  assert.equal(dbAfter.json.ci.version, '16.5-test');
+  assert.ok(dbAfter.json.fieldAudits.some((a) => a.new_value === '16.5-test'));
+
+  // 4. Enterprise Governance: PII Redactor, Directory Sync, Scheduled Announcements, System Health
+  const piiRes = await api('/api/admin/settings/ai-pii/test', {
+    method: 'POST',
+    token: adminToken,
+    body: { text: '手机 13800138001，邮箱 test@corp.local，密钥 sk-abc123456789' },
+  });
+  assert.equal(piiRes.status, 200);
+  assert.equal(piiRes.json.count, 3);
+  assert.ok(!piiRes.json.redacted.includes('13800138001'));
+
+  const annPub = await api('/api/dashboard/announcements', { token: adminToken });
+  assert.equal(annPub.status, 200);
+  assert.ok(annPub.json.announcements.length >= 1);
+
+  const health = await api('/api/admin/system-health', { token: adminToken });
+  assert.equal(health.status, 200);
+  assert.ok(health.json.counts.cis >= 10);
+});
+
+

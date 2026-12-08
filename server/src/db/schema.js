@@ -501,6 +501,238 @@ CREATE TABLE IF NOT EXISTS custom_reports (
   created_by_name TEXT DEFAULT '',
   created_at TEXT NOT NULL
 );
+
+-- =========================================================================
+-- CMDB (4-Layer Ontology, Materialized Class Tree & Directed Relations)
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS cmdb_classes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  code TEXT NOT NULL,
+  name TEXT NOT NULL,
+  layer TEXT NOT NULL DEFAULT 'application', -- business | application | middleware | infra
+  parent_id INTEGER,
+  path TEXT NOT NULL DEFAULT '/',
+  icon TEXT NOT NULL DEFAULT 'Server',
+  traits_json TEXT NOT NULL DEFAULT '[]',
+  schema_json TEXT NOT NULL DEFAULT '[]',
+  description TEXT DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE(tenant_id, code)
+);
+
+CREATE TABLE IF NOT EXISTS cmdb_cis (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  ci_code TEXT NOT NULL,
+  name TEXT NOT NULL,
+  class_id INTEGER NOT NULL,
+  layer TEXT NOT NULL DEFAULT 'application',
+  env_tier TEXT NOT NULL DEFAULT 'prod', -- prod | staging | dev
+  lifecycle_status TEXT NOT NULL DEFAULT 'active', -- active | maintenance | retired
+  owner_group_id INTEGER,
+  owner_user_id INTEGER,
+  region TEXT DEFAULT 'CN-EAST',
+  ip_address TEXT DEFAULT '',
+  version TEXT DEFAULT '',
+  attributes_json TEXT NOT NULL DEFAULT '{}',
+  description TEXT DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, ci_code)
+);
+
+CREATE TABLE IF NOT EXISTS cmdb_relations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  source_ci_id INTEGER NOT NULL,
+  target_ci_id INTEGER NOT NULL,
+  relation_type TEXT NOT NULL DEFAULT 'DEPENDS_ON', -- DEPENDS_ON | HOSTED_ON | CONNECTS_TO | RUNS_ON
+  description TEXT DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE(tenant_id, source_ci_id, target_ci_id, relation_type)
+);
+
+-- =========================================================================
+-- Visual DAG Workflow Engine
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS wf_definitions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  wf_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  module_type TEXT NOT NULL DEFAULT 'service_request', -- service_request | change | incident | custom
+  description TEXT DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'published', -- draft | published
+  dag_json TEXT NOT NULL DEFAULT '{"nodes":[],"edges":[],"variables":[]}',
+  bound_entity_ref TEXT DEFAULT '',
+  created_by INTEGER,
+  created_by_name TEXT DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, wf_key)
+);
+
+CREATE TABLE IF NOT EXISTS wf_instances (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  instance_no TEXT NOT NULL,
+  definition_id INTEGER NOT NULL,
+  wf_key TEXT NOT NULL,
+  wf_name TEXT DEFAULT '',
+  entity_type TEXT DEFAULT 'custom',
+  entity_id INTEGER,
+  entity_no TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'running', -- running | waiting_approval | completed | rejected | failed
+  current_node_ids_json TEXT NOT NULL DEFAULT '[]',
+  completed_node_ids_json TEXT NOT NULL DEFAULT '[]',
+  context_json TEXT NOT NULL DEFAULT '{}',
+  started_by INTEGER,
+  started_by_name TEXT DEFAULT '',
+  started_at TEXT NOT NULL,
+  completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS wf_step_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instance_id INTEGER NOT NULL,
+  node_id TEXT NOT NULL,
+  node_type TEXT NOT NULL,
+  node_label TEXT DEFAULT '',
+  status TEXT NOT NULL, -- completed | waiting | failed | skipped
+  actor_name TEXT DEFAULT 'System',
+  output_json TEXT NOT NULL DEFAULT '{}',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+-- =========================================================================
+-- Change Management + Transactional CMDB CI Staging
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS change_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  change_no TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'normal', -- standard | normal | emergency
+  status TEXT NOT NULL DEFAULT 'draft', -- draft | assess | cab_approval | scheduled | implementing | pir_review | closed | rolled_back | cancelled
+  risk_level TEXT NOT NULL DEFAULT 'medium', -- low | medium | high | critical
+  priority TEXT NOT NULL DEFAULT 'P3',
+  requester_id INTEGER,
+  owner_group_id INTEGER,
+  assignee_id INTEGER,
+  planned_start TEXT,
+  planned_end TEXT,
+  implementation_plan TEXT DEFAULT '',
+  rollback_plan TEXT DEFAULT '',
+  pir_notes TEXT DEFAULT '',
+  blast_radius_count INTEGER NOT NULL DEFAULT 0,
+  workflow_instance_id INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, change_no)
+);
+
+CREATE TABLE IF NOT EXISTS change_ci_staging (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  change_id INTEGER NOT NULL,
+  ci_id INTEGER NOT NULL,
+  staged_changes_json TEXT NOT NULL DEFAULT '{}',
+  applied INTEGER NOT NULL DEFAULT 0,
+  applied_at TEXT,
+  UNIQUE(change_id, ci_id)
+);
+
+CREATE TABLE IF NOT EXISTS change_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'normal',
+  risk_level TEXT NOT NULL DEFAULT 'medium',
+  title_template TEXT NOT NULL,
+  implementation_plan TEXT DEFAULT '',
+  rollback_plan TEXT DEFAULT '',
+  is_public INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER,
+  created_at TEXT NOT NULL
+);
+
+-- =========================================================================
+-- Enterprise Governance: Field Audit, Directory Sync, Announcements, AI Usage
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS field_audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  entity_no TEXT DEFAULT '',
+  field_name TEXT NOT NULL,
+  field_label TEXT NOT NULL,
+  old_value TEXT DEFAULT '',
+  new_value TEXT DEFAULT '',
+  actor_id INTEGER,
+  actor_name TEXT DEFAULT '系统',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_field_audit_entity ON field_audit_logs(entity_type, entity_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS directory_sync_configs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  provider TEXT NOT NULL DEFAULT 'ad', -- ad | aad | ldap
+  name TEXT NOT NULL,
+  endpoint_url TEXT NOT NULL DEFAULT '',
+  base_dn TEXT DEFAULT '',
+  bind_dn TEXT DEFAULT '',
+  bind_secret_enc TEXT DEFAULT '',
+  sync_filter TEXT DEFAULT '(objectClass=person)',
+  cron_expr TEXT DEFAULT '0 */4 * * *',
+  enabled INTEGER NOT NULL DEFAULT 0,
+  field_mapping_json TEXT NOT NULL DEFAULT '{"username":"sAMAccountName","full_name":"displayName","email":"mail","department":"department"}',
+  last_sync_at TEXT,
+  last_sync_summary TEXT DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS portal_announcements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  title TEXT NOT NULL,
+  content TEXT DEFAULT '',
+  level TEXT NOT NULL DEFAULT 'info', -- info | warning | success
+  start_at TEXT,
+  end_at TEXT,
+  is_pinned INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER,
+  created_by_name TEXT DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  feature TEXT NOT NULL DEFAULT 'ai_sandbox',
+  model_name TEXT DEFAULT '',
+  model_id TEXT DEFAULT '',
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  pii_redacted_count INTEGER NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ok',
+  actor_name TEXT DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS system_settings (
+  setting_key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL
+);
 `;
 
 function safeAddColumn(db, table, colDef) {
@@ -524,6 +756,7 @@ function initSchema() {
   safeAddColumn(db, 'tasks', 'estimated_minutes INTEGER DEFAULT 60');
   safeAddColumn(db, 'tasks', 'actual_minutes INTEGER DEFAULT 0');
   safeAddColumn(db, 'sla_policies', 'calendar_id INTEGER');
+  safeAddColumn(db, 'incidents', 'ci_id INTEGER');
 }
 
 function nextTicketNo(prefix) {

@@ -17,6 +17,8 @@ const { loadExtensions, runIncidentHook } = require('../services/extensionLoader
 const { dispatchEventNotification } = require('../services/notificationService');
 const { applyCustomFilters } = require('../utils/filterBuilder');
 const { resolveAutoAssignment } = require('../services/assignmentEngine');
+const { computeImpactAnalysis } = require('../services/cmdbEngine');
+const { recordFieldChanges, getFieldAudits } = require('../services/fieldAuditService');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 const upload = multer({
@@ -338,6 +340,8 @@ router.get('/:id', requireAuth, (req, res) => {
 
   const ext = loadExtensions();
   const warnPct = Number(ext.workflowRules?.slaWarningThresholdPercent || 80);
+  const ciImpact = inc.ci_id ? computeImpactAnalysis(inc.ci_id, 5, inc.tenant_id) : null;
+  const fieldAudits = getFieldAudits('incident', id, 40);
   res.json({
     incident: enrichIncident(inc, warnPct),
     workLogs,
@@ -345,6 +349,8 @@ router.get('/:id', requireAuth, (req, res) => {
     childIncidents,
     relations,
     tasks,
+    ciImpact,
+    fieldAudits,
   });
 });
 
@@ -381,6 +387,10 @@ router.patch('/:id', requireAuth, async (req, res) => {
   if (body.master_incident_id !== undefined) {
     updates.push('master_incident_id = ?');
     params.push(body.master_incident_id ? Number(body.master_incident_id) : null);
+  }
+  if (body.ci_id !== undefined) {
+    updates.push('ci_id = ?');
+    params.push(body.ci_id ? Number(body.ci_id) : null);
   }
 
   // Impact / Urgency -> Priority + SLA recalculation
@@ -438,6 +448,27 @@ router.patch('/:id', requireAuth, async (req, res) => {
   updates.push('updated_at = ?');
   params.push(ts, id);
   execute(`UPDATE incidents SET ${updates.join(', ')} WHERE id = ?`, ...params);
+
+  const afterRow = queryOne('SELECT * FROM incidents WHERE id = ?', id);
+  recordFieldChanges({
+    entityType: 'incident',
+    entityId: id,
+    entityNo: inc.ticket_no,
+    before: inc,
+    after: afterRow || {},
+    fieldLabels: {
+      title: '摘要',
+      impact: '影响度',
+      urgency: '紧急度',
+      priority: '优先级',
+      category_id: '分类 ID',
+      support_group_id: '支持组 ID',
+      assignee_id: '处理人 ID',
+      ci_id: '关联 CMDB 配置项',
+    },
+    user: req.user,
+    tenantId: inc.tenant_id,
+  });
 
   if (changes.length > 0) {
     execute(

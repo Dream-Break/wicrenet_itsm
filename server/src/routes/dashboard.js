@@ -186,4 +186,21 @@ router.get('/portal', requireAuth, (req, res) => {
   });
 });
 
+// Active time-windowed Portal Announcements (managed in Console Admin)
+router.get('/announcements', requireAuth, (req, res) => {
+  const tenantId = req.user.tenant_id || 'default';
+  const now = new Date().toISOString();
+  const rows = queryAll(
+    `SELECT * FROM portal_announcements
+     WHERE tenant_id = ? AND is_active = 1
+       AND (start_at IS NULL OR start_at = '' OR start_at <= ?)
+       AND (end_at IS NULL OR end_at = '' OR end_at >= ?)
+     ORDER BY is_pinned DESC, created_at DESC`,
+    tenantId,
+    now,
+    now
+  );
+  res.json({ announcements: rows });
+});
+
 module.exports = router;

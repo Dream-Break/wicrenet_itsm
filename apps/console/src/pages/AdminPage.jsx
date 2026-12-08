@@ -16,22 +16,35 @@ import {
   Edit3,
   X,
   CalendarDays,
+  FolderSync,
+  Megaphone,
+  Activity,
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import { formatDateTime, NiceSelect } from '../components/UiBits';
 import { showToast } from '../components/AppDialog';
 import CatalogOfferingEditor from '../components/CatalogOfferingEditor';
+import {
+  DirectorySyncTab,
+  AnnouncementsTab,
+  AiGovernanceTab,
+  SystemHealthTab,
+} from '../components/EnterpriseGovernanceTabs';
 
 const TABS = [
   { id: 'users', label: '人员与部门', icon: Users },
   { id: 'groups', label: '支持组与角色权限', icon: ShieldCheck },
+  { id: 'directory', label: '目录同步 (AD/LDAP)', icon: FolderSync },
   { id: 'assignment', label: '自动分派规则', icon: GitFork },
   { id: 'catalog', label: '服务目录', icon: Layers },
+  { id: 'announcements', label: '门户定时公告', icon: Megaphone },
   { id: 'sla', label: 'SLA 与工作日历', icon: Clock },
   { id: 'notifications', label: '通知通道', icon: Bell },
   { id: 'jobs', label: '定时任务', icon: CalendarClock },
   { id: 'audit', label: '审计日志', icon: FileSearch },
   { id: 'llm', label: 'AI 模型配置', icon: Cpu },
+  { id: 'ai_gov', label: 'AI 脱敏与用量', icon: ShieldCheck },
+  { id: 'health', label: '系统态势与许可', icon: Activity },
 ];
 
 const ALL_PERMISSIONS = [
@@ -1046,6 +1059,12 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+
+      {/* ENTERPRISE GOVERNANCE EXTENSION TABS */}
+      {tab === 'directory' && <DirectorySyncTab />}
+      {tab === 'announcements' && <AnnouncementsTab />}
+      {tab === 'ai_gov' && <AiGovernanceTab />}
+      {tab === 'health' && <SystemHealthTab />}
 
       {/* MODAL: EDIT / CREATE USER */}
       {editingUser && (

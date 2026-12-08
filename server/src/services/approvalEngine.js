@@ -187,6 +187,29 @@ async function processApprovalDecision(approvalId, { action, comment = '', sourc
     throw err;
   }
 
+  // Handle Change Request CAB Approval cleanly
+  if (approval.entity_type === 'change') {
+    const ts = nowIso();
+    const decidedStatus = action === 'reject' ? 'rejected' : 'approved';
+    execute(
+      `UPDATE approvals SET status = ?, comment = ?, source_channel = ?, decided_at = ? WHERE id = ?`,
+      decidedStatus, comment, sourceChannel, ts, approval.id
+    );
+    const nextChangeStatus = decidedStatus === 'approved' ? 'scheduled' : 'draft';
+    execute('UPDATE change_requests SET status = ?, updated_at = ? WHERE id = ?', nextChangeStatus, ts, approval.entity_id);
+    execute(
+      `INSERT INTO work_logs (tenant_id, entity_type, entity_id, log_type, content, author_id, author_name, is_public, created_at)
+       VALUES (?, 'change', ?, 'status_change', ?, ?, ?, 1, ?)`,
+      approval.tenant_id || 'default',
+      approval.entity_id,
+      `CAB 审批「${approval.step_name}」${decidedStatus === 'approved' ? '已同意，变更进入已排期状态' : '已驳回，退回草稿修改'}${comment ? `。意见：${comment}` : ''}`,
+      actor?.id || null,
+      actor?.full_name || 'CAB 审批人',
+      ts
+    );
+    return { entityType: 'change', requestId: approval.entity_id, finalStatus: nextChangeStatus };
+  }
+
   const approverUser = actor || queryOne('SELECT id, full_name FROM users WHERE id = ?', approval.approver_id);
   const reqRow = queryOne('SELECT * FROM service_requests WHERE id = ?', approval.entity_id);
   if (!reqRow) {

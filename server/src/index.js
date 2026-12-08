@@ -27,6 +27,9 @@ const aiSandboxRoutes = require('./routes/aiSandbox');
 const savedViewRoutes = require('./routes/savedViews');
 const approvalRoutes = require('./routes/approvals');
 const reportRoutes = require('./routes/reports');
+const cmdbRoutes = require('./routes/cmdb');
+const workflowRoutes = require('./routes/workflows');
+const changeRoutes = require('./routes/changes');
 
 // Initialize DB & Extension Git Repo
 seedIfEmpty();
@@ -125,6 +128,9 @@ app.use('/api/tasks', taskRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/extensions', extensionRoutes);
 app.use('/api/saved-views', savedViewRoutes);
+app.use('/api/cmdb', cmdbRoutes);
+app.use('/api/workflows', workflowRoutes);
+app.use('/api/changes', changeRoutes);
 if (!IS_SANDBOX) {
   app.use('/api/ai-sandbox', aiSandboxRoutes);
 }

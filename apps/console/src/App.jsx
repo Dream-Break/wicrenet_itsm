@@ -21,6 +21,7 @@ import {
   MoreHorizontal,
   BookOpen,
   GitPullRequest,
+  GitBranch,
   Bug,
   Server,
   ChevronLeft,
@@ -49,12 +50,19 @@ import ExternalApprovePage from './pages/ExternalApprovePage';
 import ReportsPage from './pages/ReportsPage';
 import AdminPage from './pages/AdminPage';
 import AiStudioPage from './pages/AiStudioPage';
+import CmdbPage from './pages/CmdbPage';
+import WorkflowsPage from './pages/WorkflowsPage';
+import ChangesPage from './pages/ChangesPage';
+import ChangeDetailPage from './pages/ChangeDetailPage';
 
 const PAGE_LABELS = {
   dashboard: '首页',
   incidents: '事件管理',
   requests: '服务请求',
   approvals: '审批中心',
+  changes: '变更管理',
+  cmdb: 'CMDB 拓扑',
+  workflows: '流程引擎',
   tasks: '任务队列',
   reports: '运营报表',
   admin: '平台设置',
@@ -92,7 +100,7 @@ export default function App() {
 
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState({ incidents: [], requests: [] });
+  const [searchResults, setSearchResults] = useState({ incidents: [], requests: [], changes: [], cis: [] });
 
   async function loadExtensionsRuntime() {
     const ext = await apiFetch('/api/extensions/bundle');
@@ -181,13 +189,17 @@ export default function App() {
     const timer = setTimeout(async () => {
       try {
         const q = encodeURIComponent(searchQuery.trim());
-        const [incR, reqR] = await Promise.all([
+        const [incR, reqR, chgR, ciR] = await Promise.all([
           apiFetch(`/api/incidents?view=all&status=all&search=${q}`),
           apiFetch(`/api/requests?view=all&search=${q}`),
+          apiFetch(`/api/changes?status=all&search=${q}`).catch(() => ({ changes: [] })),
+          apiFetch(`/api/cmdb/cis?search=${q}`).catch(() => ({ cis: [] })),
         ]);
         setSearchResults({
-          incidents: (incR.incidents || []).slice(0, 6),
-          requests: (reqR.requests || []).slice(0, 6),
+          incidents: (incR.incidents || []).slice(0, 5),
+          requests: (reqR.requests || []).slice(0, 4),
+          changes: (chgR.changes || []).slice(0, 4),
+          cis: (ciR.cis || []).slice(0, 4),
         });
       } catch {}
     }, 150);
@@ -229,10 +241,10 @@ export default function App() {
   }
 
   function navigate(page, params = {}) {
-    const isDetail = page === 'incident-detail' || page === 'request-detail' || page === 'task-detail';
+    const isDetail = page === 'incident-detail' || page === 'request-detail' || page === 'task-detail' || page === 'change-detail';
     const key = isDetail ? `${page}:${params.id}` : page;
     const label = isDetail
-      ? params.ticketNo || (page === 'incident-detail' ? `INC #${params.id}` : page === 'task-detail' ? `TSK #${params.id}` : `REQ #${params.id}`)
+      ? params.ticketNo || (page === 'incident-detail' ? `INC #${params.id}` : page === 'task-detail' ? `TSK #${params.id}` : page === 'change-detail' ? `CHG #${params.id}` : `REQ #${params.id}`)
       : PAGE_LABELS[page] || page;
 
     setTabs((prev) => {
@@ -321,12 +333,15 @@ export default function App() {
     { id: 'incidents', label: '事件管理', icon: Flame },
     { id: 'requests', label: '服务请求', icon: ClipboardList },
     { id: 'approvals', label: '审批中心', icon: Stamp, badge: pendingApprovals },
+    { id: 'changes', label: '变更管理', icon: GitPullRequest },
+    { id: 'cmdb', label: 'CMDB 拓扑', icon: Server },
+    { id: 'workflows', label: '流程引擎', icon: GitBranch },
     { id: 'tasks', label: '任务队列', icon: CheckSquare },
     { id: 'reports', label: '运营报表', icon: BarChart3 },
   ];
 
   function renderTabContent(tab) {
-    const isEdgeToEdge = ['incidents', 'incident-detail', 'request-detail', 'task-detail', 'tasks', 'approvals', 'ai-studio', 'requests'].includes(tab.page);
+    const isEdgeToEdge = ['incidents', 'incident-detail', 'request-detail', 'task-detail', 'tasks', 'approvals', 'ai-studio', 'requests', 'cmdb', 'workflows', 'changes', 'change-detail'].includes(tab.page);
     return (
       <div
         key={tab.key}
@@ -394,6 +409,16 @@ export default function App() {
           />
         )}
         {tab.page === 'reports' && <ReportsPage />}
+        {tab.page === 'cmdb' && <CmdbPage lookups={lookups} initialFocusCiId={tab.params?.focusCiId || null} onNavigate={navigate} />}
+        {tab.page === 'workflows' && <WorkflowsPage lookups={lookups} />}
+        {tab.page === 'changes' && <ChangesPage lookups={lookups} openCreateSignal={tab.params?._triggerAt || 0} onNavigate={navigate} />}
+        {tab.page === 'change-detail' && (
+          <ChangeDetailPage
+            changeId={tab.params?.id}
+            onLoaded={(chg) => updateTabLabel('change-detail', chg.id, chg.change_no)}
+            onNavigate={navigate}
+          />
+        )}
         {tab.page === 'admin' && <AdminPage />}
         {tab.page === 'ai-studio' && (
           <AiStudioPage
@@ -431,6 +456,7 @@ export default function App() {
                 activeTab?.page === item.id ||
                 (item.id === 'incidents' && activeTab?.page === 'incident-detail') ||
                 (item.id === 'requests' && activeTab?.page === 'request-detail') ||
+                (item.id === 'changes' && activeTab?.page === 'change-detail') ||
                 (item.id === 'tasks' && activeTab?.page === 'task-detail');
 
               const shownItems = navItems.slice(0, visibleNavCount);
@@ -438,9 +464,7 @@ export default function App() {
               const overflowHasActive = overflowItems.some(isItemActive);
               const plannedModules = [
                 { id: 'knowledge', label: '知识库 (Knowledge)', icon: BookOpen },
-                { id: 'change', label: '变更管理 (Change)', icon: GitPullRequest },
                 { id: 'problem', label: '问题管理 (Problem)', icon: Bug },
-                { id: 'cmdb', label: '配置管理 (CMDB)', icon: Server },
               ];
 
               return (
@@ -577,6 +601,9 @@ export default function App() {
                 <button onClick={() => navigate('requests', { openCreate: true })} className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2">
                   <ClipboardList className="w-3.5 h-3.5 text-blue-500" /> 代客提服务请求 (REQ)
                 </button>
+                <button onClick={() => navigate('changes', { openCreate: true })} className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2">
+                  <GitPullRequest className="w-3.5 h-3.5 text-indigo-600" /> 新建生产变更 (CHG)
+                </button>
                 <button onClick={() => navigate('tasks')} className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2">
                   <CheckSquare className="w-3.5 h-3.5 text-emerald-600" /> 新建运维任务 (TSK)
                 </button>
@@ -711,7 +738,7 @@ export default function App() {
         <div ref={tabsScrollRef} className="flex items-end gap-1 overflow-x-auto overflow-y-hidden h-full pt-1.5 flex-1 min-w-0">
           {tabs.map((t) => {
             const active = t.key === activeTabKey;
-            const isTicket = t.page === 'incident-detail' || t.page === 'request-detail' || t.page === 'task-detail';
+            const isTicket = t.page === 'incident-detail' || t.page === 'request-detail' || t.page === 'task-detail' || t.page === 'change-detail';
             return (
               <div
                 key={t.key}
@@ -806,7 +833,35 @@ export default function App() {
                   ))}
                 </div>
               )}
-              {searchResults.incidents.length === 0 && searchResults.requests.length === 0 && (
+              {(searchResults.changes || []).length > 0 && (
+                <div className="p-2">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">变更 (Change)</div>
+                  {searchResults.changes.map((c) => (
+                    <button key={c.id} onClick={() => navigate('change-detail', { id: c.id, ticketNo: c.change_no })} className="w-full px-2.5 py-2 rounded-md hover:bg-slate-100 flex items-center justify-between gap-3 text-left">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-semibold text-indigo-600">{c.change_no}</span>
+                        <span className="text-xs text-slate-800 truncate">{c.title}</span>
+                      </div>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{c.status}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(searchResults.cis || []).length > 0 && (
+                <div className="p-2">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">CMDB 配置项 (CI)</div>
+                  {searchResults.cis.map((ci) => (
+                    <button key={ci.id} onClick={() => navigate('cmdb', { focusCiId: ci.id })} className="w-full px-2.5 py-2 rounded-md hover:bg-slate-100 flex items-center justify-between gap-3 text-left">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-semibold text-emerald-700">{ci.ci_code}</span>
+                        <span className="text-xs text-slate-800 truncate">{ci.name}</span>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-400">{ci.ip_address || ci.layer}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {searchResults.incidents.length === 0 && searchResults.requests.length === 0 && (searchResults.changes || []).length === 0 && (searchResults.cis || []).length === 0 && (
                 <div className="p-8 text-center text-xs text-slate-400">未找到匹配记录</div>
               )}
             </div>

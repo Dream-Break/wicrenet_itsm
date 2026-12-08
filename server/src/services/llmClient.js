@@ -1,5 +1,6 @@
 const { queryOne } = require('../db');
 const { decryptText } = require('../utils/crypto');
+const { redactMessages, restoreText, logAiUsage } = require('./piiRedactor');
 
 function getActiveLlmModel(modelId = null, tenantId = 'default') {
   const row = modelId
@@ -17,11 +18,21 @@ function getActiveLlmModel(modelId = null, tenantId = 'default') {
   };
 }
 
-async function callChatWithTools({ model, messages, tools = [], temperature = 0.2 }) {
+async function callChatWithTools({
+  model,
+  messages,
+  tools = [],
+  temperature = 0.2,
+  feature = 'ai_sandbox',
+  actorName = '系统',
+}) {
+  const t0 = Date.now();
+  const { messages: safeMessages, totalRedacted, lookup } = redactMessages(messages);
+
   const url = `${model.base_url.replace(/\/+$/, '')}/chat/completions`;
   const payload = {
     model: model.model_id,
-    messages,
+    messages: safeMessages,
     max_tokens: Number(model.max_tokens || 8192),
     temperature,
   };
@@ -43,7 +54,6 @@ async function callChatWithTools({ model, messages, tools = [], temperature = 0.
     body: JSON.stringify(payload),
   });
 
-  // Graceful fallback if endpoint rejects reasoning_effort or large max_tokens
   if (resp.status === 400) {
     const errText = await resp.text();
     let retried = false;
@@ -65,12 +75,20 @@ async function callChatWithTools({ model, messages, tools = [], temperature = 0.
         body: JSON.stringify(payload),
       });
     } else {
+      logAiUsage({
+        feature, modelName: model.name, modelId: model.model_id,
+        piiRedactedCount: totalRedacted, latencyMs: Date.now() - t0, status: 'error', actorName,
+      });
       throw new Error(`LLM HTTP 400: ${errText.slice(0, 300)}`);
     }
   }
 
   if (!resp.ok) {
     const txt = await resp.text();
+    logAiUsage({
+      feature, modelName: model.name, modelId: model.model_id,
+      piiRedactedCount: totalRedacted, latencyMs: Date.now() - t0, status: 'error', actorName,
+    });
     throw new Error(`LLM HTTP ${resp.status}: ${txt.slice(0, 300)}`);
   }
 
@@ -79,9 +97,30 @@ async function callChatWithTools({ model, messages, tools = [], temperature = 0.
   if (!choice?.message) {
     throw new Error('LLM 未返回有效 message');
   }
+
+  const msg = { ...choice.message };
+  if (typeof msg.content === 'string' && totalRedacted > 0) {
+    msg.content = restoreText(msg.content, lookup);
+  }
+
+  const usage = data.usage || {};
+  logAiUsage({
+    feature,
+    modelName: model.name,
+    modelId: model.model_id,
+    promptTokens: usage.prompt_tokens || 0,
+    completionTokens: usage.completion_tokens || 0,
+    totalTokens: usage.total_tokens || 0,
+    piiRedactedCount: totalRedacted,
+    latencyMs: Date.now() - t0,
+    status: 'ok',
+    actorName,
+  });
+
   return {
-    message: choice.message,
+    message: msg,
     usage: data.usage || null,
+    piiRedactedCount: totalRedacted,
   };
 }
 

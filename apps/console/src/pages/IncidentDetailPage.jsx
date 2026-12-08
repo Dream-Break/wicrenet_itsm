@@ -59,6 +59,7 @@ export default function IncidentDetailPage({
 
   const [propDraft, setPropDraft] = useState(null);
   const [customDraft, setCustomDraft] = useState({});
+  const [cmdbCis, setCmdbCis] = useState([]);
   const [savingProps, setSavingProps] = useState(false);
   const [warRoomLoading, setWarRoomLoading] = useState(false);
 
@@ -92,6 +93,7 @@ export default function IncidentDetailPage({
         category_id: i.category_id ? String(i.category_id) : '',
         support_group_id: i.support_group_id ? String(i.support_group_id) : '',
         assignee_id: i.assignee_id ? String(i.assignee_id) : '',
+        ci_id: i.ci_id ? String(i.ci_id) : '',
       });
       setCustomDraft(i.custom_fields || {});
       if (onLoaded && res.incident) onLoaded(res.incident);
@@ -105,6 +107,7 @@ export default function IncidentDetailPage({
 
   useEffect(() => {
     load();
+    apiFetch('/api/cmdb/cis').then((r) => setCmdbCis(r.cis || [])).catch(() => {});
   }, [incidentId]);
 
   if (loading && !data) return <div className="p-8 text-xs text-slate-500">正在加载事件详情...</div>;
@@ -157,6 +160,7 @@ export default function IncidentDetailPage({
     category_id: inc.category_id ? String(inc.category_id) : '',
     support_group_id: inc.support_group_id ? String(inc.support_group_id) : '',
     assignee_id: inc.assignee_id ? String(inc.assignee_id) : '',
+    ci_id: inc.ci_id ? String(inc.ci_id) : '',
   };
   const hasUnsavedChanges =
     Boolean(propDraft) &&
@@ -170,6 +174,7 @@ export default function IncidentDetailPage({
       category_id: propDraft.category_id || null,
       support_group_id: propDraft.support_group_id || null,
       assignee_id: propDraft.assignee_id || null,
+      ci_id: propDraft.ci_id || null,
       custom_fields: customDraft,
     });
   }
@@ -376,6 +381,7 @@ export default function IncidentDetailPage({
                 { id: 'relations', label: `关联记录 (${relatedTotal})` },
                 { id: 'attachments', label: `附件 (${attachCount})` },
                 { id: 'tasks', label: `处理任务 (${taskCount})` },
+                { id: 'audit', label: `字段审计 (${(data.fieldAudits || []).length})` },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -479,28 +485,66 @@ export default function IncidentDetailPage({
                   </div>
                 </div>
 
-                {/* CMDB Configuration Item (CI) Impact Card */}
-                {(inc.custom_fields?.affected_system || inc.custom_fields?.ci_asset_tag) && (
-                  <div className="px-3.5 py-2.5 rounded-lg bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-7 h-7 rounded-md bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
-                        <Server className="w-3.5 h-3.5" />
-                      </span>
-                      <div>
-                        <div className="text-[11px] text-slate-400">关联 CMDB 配置项 / 受影响业务系统</div>
-                        <div className="font-semibold text-slate-900">
-                          {inc.custom_fields?.affected_system || '未指定业务系统'}
-                          {inc.custom_fields?.ci_asset_tag && (
-                            <span className="ml-2 font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
-                              CI: {inc.custom_fields.ci_asset_tag}
-                            </span>
-                          )}
+                {/* CMDB Configuration Item (CI) Impact Card — Live Blast Radius */}
+                {(data.ciImpact?.rootCi || inc.custom_fields?.affected_system || inc.custom_fields?.ci_asset_tag) && (
+                  <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                          <Server className="w-4 h-4" />
+                        </span>
+                        <div>
+                          <div className="text-[11px] text-slate-400">关联 CMDB 配置项与上游拓扑影响面</div>
+                          <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5 mt-0.5">
+                            {data.ciImpact?.rootCi ? (
+                              <>
+                                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-blue-50 text-brand">
+                                  {data.ciImpact.rootCi.ci_code}
+                                </span>
+                                <span>{data.ciImpact.rootCi.name}</span>
+                              </>
+                            ) : (
+                              <>
+                                <span>{inc.custom_fields?.affected_system || '未指定业务系统'}</span>
+                                {inc.custom_fields?.ci_asset_tag && (
+                                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                    CI: {inc.custom_fields.ci_asset_tag}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
                         </div>
                       </div>
+                      {data.ciImpact?.rootCi ? (
+                        <button
+                          onClick={() => onNavigate('cmdb', { focusCiId: data.ciImpact.rootCi.id })}
+                          className="px-2.5 py-1 rounded-md bg-blue-50 text-brand font-medium hover:bg-blue-100"
+                        >
+                          查看 CMDB 拓扑推演 →
+                        </button>
+                      ) : (
+                        <button onClick={() => setSubTab('relations')} className="text-xs font-medium text-brand hover:underline">
+                          查看关联记录 ({relatedTotal}) →
+                        </button>
+                      )}
                     </div>
-                    <button onClick={() => setSubTab('relations')} className="text-xs font-medium text-brand hover:underline">
-                      查看关联变更 / 问题 ({relatedTotal}) →
-                    </button>
+                    {data.ciImpact && data.ciImpact.blastRadiusCount > 0 && (
+                      <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-semibold">
+                          波及 {data.ciImpact.blastRadiusCount} 个上游节点
+                        </span>
+                        {(data.ciImpact.impactedBusinessServices || []).map((svc) => (
+                          <button
+                            key={svc.id}
+                            onClick={() => onNavigate('cmdb', { focusCiId: svc.id })}
+                            className="px-2 py-0.5 rounded-full bg-rose-600 text-white font-medium hover:bg-rose-700"
+                          >
+                            ↑ {svc.name} ({svc.hop}跳)
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -582,6 +626,15 @@ export default function IncidentDetailPage({
                           </button>
                         )}
                       </div>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">绑定 CMDB 配置项（自动计算上游业务影响面）</label>
+                      <NiceSelect
+                        value={propDraft?.ci_id ?? ''}
+                        onChange={(v) => setPropDraft((p) => ({ ...p, ci_id: v }))}
+                        placeholder="未绑定 CMDB 配置项"
+                        options={cmdbCis.map((c) => ({ value: String(c.id), label: `${c.ci_code} · ${c.name} (${c.ip_address || c.layer})` }))}
+                      />
                     </div>
                   </div>
                 </div>
@@ -819,6 +872,35 @@ export default function IncidentDetailPage({
                         </div>
                         <StatusBadge status={t.status} type="task" />
                       </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {/* SUB-TAB 5: FIELD-LEVEL AUDIT TRAIL */}
+            {subTab === 'audit' && (
+              <div className="space-y-2.5 max-w-3xl">
+                <div className="text-xs font-semibold text-slate-800">字段级属性变更审计（{(data.fieldAudits || []).length} 条）</div>
+                {(data.fieldAudits || []).length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg">
+                    暂无属性修改审计记录（修改优先级、支持组、处理人或 CMDB CI 保存后自动生成对比记录）
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                    {data.fieldAudits.map((fa) => (
+                      <div key={fa.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
+                        <div>
+                          <div className="font-semibold text-slate-800">{fa.field_label}</div>
+                          <div className="font-mono text-[11px] mt-1">
+                            <span className="text-slate-400 line-through mr-2">{fa.old_value || '(空)'}</span>
+                            <span className="text-emerald-700 font-semibold">→ {fa.new_value || '(空)'}</span>
+                          </div>
+                        </div>
+                        <div className="text-right text-[11px] text-slate-500 shrink-0">
+                          <div>{fa.actor_name}</div>
+                          <div className="tabular-nums text-slate-400">{formatDateTime(fa.created_at)}</div>
+                        </div>
+                      </div>
                     ))}
                   </div>
                 )}

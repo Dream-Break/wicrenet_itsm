@@ -59,6 +59,7 @@ function cleanOverdueTitle(title = '') {
 export default function HomePage({ user, extensions, widgets, onNavigate }) {
   const [data, setData] = useState(null);
   const [catalog, setCatalog] = useState({ categories: [], offerings: [] });
+  const [liveAnnouncements, setLiveAnnouncements] = useState([]);
   const [query, setQuery] = useState('');
   const [showSuggest, setShowSuggest] = useState(false);
   const [annIdx, setAnnIdx] = useState(0);
@@ -67,12 +68,14 @@ export default function HomePage({ user, extensions, widgets, onNavigate }) {
   const searchInputRef = useRef(null);
 
   async function loadAll() {
-    const [dash, cat] = await Promise.all([
+    const [dash, cat, annRes] = await Promise.all([
       apiFetch('/api/dashboard/portal'),
       apiFetch('/api/catalog').catch(() => ({ categories: [], offerings: [] })),
+      apiFetch('/api/dashboard/announcements').catch(() => ({ announcements: [] })),
     ]);
     setData(dash);
     setCatalog(cat);
+    setLiveAnnouncements(annRes.announcements || []);
   }
 
   useEffect(() => {
@@ -100,7 +103,9 @@ export default function HomePage({ user, extensions, widgets, onNavigate }) {
   }
 
   const layout = extensions?.portalLayout || {};
-  const announcements = layout.showAnnouncements !== false ? (layout.announcements || []) : [];
+  const announcements = layout.showAnnouncements !== false
+    ? (liveAnnouncements.length > 0 ? liveAnnouncements : (layout.announcements || []))
+    : [];
   const currentAnn = announcements[annIdx % Math.max(1, announcements.length)];
   const summary = data?.summary || {};
   const ExtraWidget = widgets?.PortalHomeExtraSection;

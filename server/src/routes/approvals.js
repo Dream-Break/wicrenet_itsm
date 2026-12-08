@@ -122,17 +122,23 @@ router.get('/center', requireAuth, (req, res) => {
     `SELECT a.id AS approval_id, a.entity_type, a.entity_id AS request_id, a.step_order, a.step_name, a.mode,
             a.approver_id, a.status AS approval_status, a.comment, a.source_channel, a.action_token,
             a.decided_at, a.created_at AS approval_created_at,
-            sr.ticket_no, sr.title, sr.status AS request_status, sr.form_data_json, sr.created_at,
-            o.name AS offering_name, o.form_schema_json,
+            COALESCE(sr.ticket_no, cr.change_no) AS ticket_no,
+            COALESCE(sr.title, cr.title) AS title,
+            COALESCE(sr.status, cr.status) AS request_status,
+            COALESCE(sr.form_data_json, '{}') AS form_data_json,
+            COALESCE(sr.created_at, cr.created_at) AS created_at,
+            COALESCE(o.name, CASE WHEN a.entity_type = 'change' THEN 'CAB 生产变更审批' ELSE '' END) AS offering_name,
+            COALESCE(o.form_schema_json, '[]') AS form_schema_json,
             reqU.full_name AS requester_name, d.name AS requester_department,
             appU.full_name AS approver_name, appU.email AS approver_email
      FROM approvals a
-     JOIN service_requests sr ON sr.id = a.entity_id
+     LEFT JOIN service_requests sr ON a.entity_type = 'service_request' AND sr.id = a.entity_id
+     LEFT JOIN change_requests cr ON a.entity_type = 'change' AND cr.id = a.entity_id
      LEFT JOIN service_offerings o ON o.id = sr.offering_id
-     LEFT JOIN users reqU ON reqU.id = sr.requester_id
+     LEFT JOIN users reqU ON reqU.id = COALESCE(sr.requester_id, cr.requester_id)
      LEFT JOIN departments d ON d.id = reqU.department_id
      LEFT JOIN users appU ON appU.id = a.approver_id
-     WHERE ${clauses.join(' AND ')}
+     WHERE ${clauses.join(' AND ')} AND COALESCE(sr.id, cr.id) IS NOT NULL
      ORDER BY CASE a.status WHEN 'pending' THEN 1 WHEN 'waiting' THEN 2 ELSE 3 END, a.created_at DESC
      LIMIT 150`,
     ...params
